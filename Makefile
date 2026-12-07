@@ -22,3 +22,13 @@ install: bbcp
 
 clean:
 	$(MAKE) -C vendor/bbcp/src clean
+
+.PHONY: rpm-source
+rpm-source:
+	install -d dist
+	version=$$(awk '/^Version:/ { print $$2; exit }' packaging/rpm/bbcptui.spec); \
+	tar --exclude='__pycache__' --exclude='*.i' \
+		--exclude='vendor/bbcp/bin' --exclude='vendor/bbcp/obj' \
+		--transform="s,^,bbcptui-$$version/," \
+		-czf "dist/bbcptui-$$version.tar.gz" \
+		Makefile README.md bbcptui bbcptui_app vendor/bbcp debian/copyright

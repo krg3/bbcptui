@@ -82,10 +82,21 @@ Local destination conflicts fail the job. Remote destination conflicts follow bb
 
 ## Linux packages
 
-Both packages install `bbcptui` on PATH and include a private copy of bbcp. The package versions are 1.1+1 on Debian and 1.1-2 on Arch. Both bundle bbcp 17.12.00.00.0.
+All packages install `bbcptui` on PATH and include a private copy of bbcp. The package versions are 1.1+1 on Debian and 1.1-2 on Arch. Both bundle bbcp 17.12.00.00.0.
 
 - **Debian 13 (amd64)**. Install the built package with `sudo apt install ./bbcptui_1.1+1_amd64.deb`. To rebuild on Debian, install `build-essential debhelper libssl-dev zlib1g-dev libnsl-dev` and run `dpkg-buildpackage -b -us -uc` from this checkout. The build writes the package one directory above the checkout.
 - **Arch Linux (x86_64)**. With `base-devel` available, run `makepkg -s` from this checkout. Install the result with `sudo pacman -U ./bbcptui-1.1-2-x86_64.pkg.tar.zst`.
+
+### RPM packages
+
+Use the RPM for your release and install it with `sudo dnf install ./<package>.rpm`. Fedora 44 and 45 use the `.fc44` and `.fc45` builds. CentOS Stream, RHEL, and Rocky Linux use the Enterprise Linux build for their major version, `.el9` or `.el10`. The EL9 build uses Python 3.12.
+
+To rebuild on the target distribution, install `rpm-build gcc-c++ make openssl-devel zlib-devel redhat-rpm-config` and Python 3.12 on EL9 or Python 3 on Fedora and EL10. Fedora 45 also requires `add-determinism` and `linkdupes`. From the checkout, run
+
+```sh
+make rpm-source
+rpmbuild -ba --define "_sourcedir $PWD/dist" packaging/rpm/bbcptui.spec
+```
 
 The binary packages are platform-specific. The bundled source includes a NetLogger notice granting reproduction for non-commercial purposes. The bbcptui checkout does not declare a license for the TUI itself.
 

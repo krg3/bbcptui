@@ -1,0 +1,4 @@
+#!/usr/bin/env python3
+from bbcptui_app import main
+
+main()

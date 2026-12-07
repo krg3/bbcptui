@@ -31,6 +31,8 @@ class Preferences:
     left_hidden: bool = False
     right_hidden: bool = False
     servers: tuple[Server, ...] = ()
+    queue_visible: bool = True
+    log_visible: bool = True
 
 
 class Config:
@@ -66,6 +68,8 @@ class Config:
                 parser.getboolean("preferences", "left_hidden", fallback=False),
                 parser.getboolean("preferences", "right_hidden", fallback=False),
                 servers,
+                queue_visible=parser.getboolean("preferences", "queue_visible", fallback=True),
+                log_visible=parser.getboolean("preferences", "log_visible", fallback=True),
             )
         except (KeyError, ValueError, configparser.Error) as error:
             self.load_error(error)
@@ -83,6 +87,8 @@ class Config:
             "theme": preferences.theme,
             "left_hidden": str(preferences.left_hidden).lower(),
             "right_hidden": str(preferences.right_hidden).lower(),
+            "queue_visible": str(preferences.queue_visible).lower(),
+            "log_visible": str(preferences.log_visible).lower(),
         }
         for index, server in enumerate(preferences.servers, 1):
             parser[f"server {index}"] = {"name": server.name, "endpoint": server.endpoint}

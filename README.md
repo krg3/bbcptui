@@ -22,6 +22,7 @@ Both panes default to the current directory. The launcher prefers the bundled ex
 | F3 | Preview a local file |
 | F5 | Queue the marked items or the selected item |
 | F4 | Switch focus between the file browser and the queue pane |
+| Ctrl+K, Ctrl+L | Toggle the queue pane or live log pane |
 | Shift+S, Shift+P | Start the queue or pause after the active transfer |
 | F6, F7 | Rename a local item or create a local directory |
 | F8, F9 | Toggle hidden files or refresh both panes |
@@ -29,7 +30,9 @@ Both panes default to the current directory. The launcher prefers the bundled ex
 | F11 or O | Choose a theme |
 | F12 or S | Open saved servers from the browser |
 
-The queue pane appears below the file browser when work is pending or running. It hides when the queue drains and focus is in the browser. Press **F4** to focus the queue or review finished jobs. The queue lives in memory for the current session.
+The bottom area shows the queue on the left and the live transfer log on the right. The log follows the active job while you browse and the selected job when the queue has focus. **Ctrl+K** toggles the queue and **Ctrl+L** toggles the log. The visible pane fills the bottom area when the other is hidden. The app saves both visibility settings.
+
+The bottom area appears when work is pending or running and hides when the queue drains and focus is in the browser. Press **F4** with the queue enabled to focus it or review finished jobs. The queue lives in memory for the current session.
 
 With queue focus, select a pending job and press **1–4** to set its priority. The queue starts higher priorities first and uses arrival order to break ties. New jobs start at priority **1**. Press **5** to interrupt the active transfer and run the selected job immediately, even while the queue is paused. A paused queue stays paused after that job. Interrupted jobs remain listed for manual retry, and partial destination files may need attention before retrying.
 
@@ -43,7 +46,7 @@ Mouse support is enabled when the terminal supports it. Run `./bbcptui --no-mous
 
 ## Preferences and saved servers
 
-On first launch, bbcptui creates `~/.config/bbcptui/bbcptui.conf` if it is missing. The file stores the selected theme, each pane's hidden-file setting, and saved server profiles. **F11** lets you choose Blue, Dracula, or Solarized. Press **Enter** to apply and save the theme immediately. Terminals with fewer than 256 colors use simplified palettes.
+On first launch, bbcptui creates `~/.config/bbcptui/bbcptui.conf` if it is missing. The file stores the selected theme, each file pane's hidden-file setting, queue and log visibility, and saved server profiles. **F11** lets you choose Blue, Dracula, or Solarized. Press **Enter** to apply and save the theme immediately. Terminals with fewer than 256 colors use simplified palettes.
 
 Open **F12** to manage servers. Press **A** to add a display name and an endpoint such as `user@server.example:/data/incoming`, **E** to edit, or **Delete** to remove the selected profile. Press **Enter** to open that endpoint in the active pane. Profiles store the endpoint and display name. SSH handles authentication through your existing configuration.
 

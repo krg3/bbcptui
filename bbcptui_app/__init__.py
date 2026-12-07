@@ -3,6 +3,7 @@ import curses
 import os
 import shutil
 import stat
+import textwrap
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -191,35 +192,74 @@ class Browser:
         if panel.marked:
             self.draw(height - 1, x + 2, f"{len(panel.marked)} marked", "marked", width - 4)
 
-    def queue_height(self, rows):
-        if rows < 12 or not (self.queue.has_work or self.queue_focused):
+    def transfer_area_height(self, rows):
+        preferences = self.config.preferences
+        if rows < 12 or not (preferences.queue_visible or preferences.log_visible):
+            return 0
+        if not (self.queue.has_work or self.queue_focused):
             return 0
         return min(9, max(4, rows // 3), rows - 8)
 
-    def draw_queue(self, top, width, height):
+    def displayed_job_index(self):
+        if not self.queue_focused and self.queue.active:
+            return next(i for i, job in enumerate(self.queue.jobs) if job is self.queue.active)
+        return self.queue_index
+
+    def transfer_buttons(self, row, width):
+        labels = ("Shift+S Start", "Shift+P Pause") if width >= 38 else ("⇧S Start", "⇧P Pause")
+        self.buttons(row, 10 if width >= 38 else 9, tuple(zip(labels, ("S", "P"))), gap=2)
+
+    def draw_queue(self, top, width, height, index):
         jobs = self.queue.jobs
         self.frame(top, 0, height, width, "Queue", self.queue_focused)
-        self.buttons(top, 10, (("Shift+S Start", "S"), ("Shift+P Pause", "P")), gap=2)
-        self.draw(top + 1, 2, "Prio  State        Source  →  Destination", "marked")
+        self.transfer_buttons(top, width)
+        heading = "Pri State       File"
+        if not self.config.preferences.log_visible:
+            heading += "  →  Destination"
+        self.draw(top + 1, 2, heading, "marked", width - 4)
         room = height - 3
-        # Follow the running job when the user is browsing files.
-        index = self.queue_index
-        if not self.queue_focused and self.queue.active:
-            index = next(i for i, job in enumerate(jobs) if job is self.queue.active)
         start = max(0, index - room + 1)
         for row, job in enumerate(jobs[start:start + room], top + 2):
-            selected = self.queue_focused and start + row - top - 2 == index
+            index_for_row = start + row - top - 2
+            selected = self.queue_focused and index_for_row == index
             style = "selection" if selected else "marked" if job is self.queue.active else "panel"
             self.draw(row, 1, " " * (width - 2), style)
-            self.draw(row, 2, f"{job.priority:<6}{job.state:<13}{job.source}  →  {job.target}",
-                      style, width - 4)
-            index_for_row = start + row - top - 2
+            name = Path(job.source.path).name
+            if not self.config.preferences.log_visible:
+                name += f"  →  {job.target}"
+            self.draw(row, 2, f"{job.priority:<4}{job.state:<12}{name}", style, width - 4)
             self.mouse.bind(row, 1, width - 2, ("job", index_for_row), ("log", index_for_row))
         if not jobs:
-            self.draw(top + 2, 2, "F5 queues a copy from the file browser.", width=width - 4)
-        elif jobs[index].output:
-            self.draw(top + height - 1, 2, jobs[index].output.splitlines()[-1],
-                      "marked", width - 4)
+            self.draw(top + 2, 2, "F5 queues a copy.", width=width - 4)
+
+    def draw_log(self, top, x, width, height, index):
+        job = self.queue.jobs[index] if self.queue.jobs else None
+        title = "Transfer log"
+        if x:
+            if job:
+                title += f" · {Path(job.source.path).name}"
+            self.frame(top, x, height, width, title, True)
+        else:
+            self.frame(top, x, height, width, "Log", True)
+            self.transfer_buttons(top, width)
+            if job:
+                self.draw(top + height - 1, 2, f" {Path(job.source.path).name} ", "marked", width - 4)
+        if job:
+            lines = [
+                part
+                for line in (job.output.rstrip() or job.state).splitlines()
+                for part in (textwrap.wrap(line, width - 4) or [""])
+            ]
+        else:
+            lines = ["No transfer output."]
+        for row, line in enumerate(lines[-(height - 2):], top + 1):
+            self.draw(row, x + 2, line, width=width - 4)
+
+    def toggle_transfer_pane(self, preference):
+        visible = not getattr(self.config.preferences, preference)
+        self.config.update(**{preference: visible})
+        if preference == "queue_visible" and not visible:
+            self.queue_focused = False
 
     def render(self):
         self.mouse.clear()
@@ -239,13 +279,20 @@ class Browser:
             activity = "Paused" if pending and not self.queue.enabled else "Idle"
         summary = f"{activity} · {pending} pending"
         self.draw(0, columns - len(summary) - 1, summary, "bar")
-        queue_height = self.queue_height(rows)
-        panel_height = rows - 3 - queue_height
+        bottom_height = self.transfer_area_height(rows)
+        panel_height = rows - 3 - bottom_height
         left_width = columns // 2
         self.draw_panel(0, 0, left_width, panel_height)
         self.draw_panel(1, left_width, columns - left_width, panel_height)
-        if queue_height:
-            self.draw_queue(1 + panel_height, columns, queue_height)
+        if bottom_height:
+            preferences = self.config.preferences
+            index = self.displayed_job_index()
+            queue_width = left_width if preferences.queue_visible and preferences.log_visible else columns
+            if preferences.queue_visible:
+                self.draw_queue(1 + panel_height, queue_width, bottom_height, index)
+            if preferences.log_visible:
+                log_x = queue_width if preferences.queue_visible else 0
+                self.draw_log(1 + panel_height, log_x, columns - log_x, bottom_height, index)
         if self.queue_focused:
             self.draw(rows - 1, 0, "Priority", "bar")
             shortcuts = tuple((digit, digit) for digit in "12345") + (
@@ -261,6 +308,8 @@ class Browser:
                 for number, label in enumerate(labels, 1)
             ))
         self.draw(rows - 2, 1, self.status)
+        if not self.status:
+            self.buttons(rows - 2, columns - 16, (("^K Queue", "\x0b"), ("^L Log", "\x0c")), gap=2)
         self.screen.refresh()
 
     def prompt(self, label, initial=""):
@@ -342,7 +391,7 @@ class Browser:
         elif job and key in (curses.KEY_DC, "\x7f"):
             self.queue.remove(self.queue_index)
         rows, _ = self.screen.getmaxyx()
-        page = max(1, self.queue_height(rows) - 3)
+        page = max(1, self.transfer_area_height(rows) - 3)
         self.queue_index = self.navigate(key, self.queue_index, len(self.queue.jobs), page)
 
     def menu(self, title, items, index, buttons, empty=""):
@@ -516,7 +565,7 @@ class Browser:
             self.status = " | ".join(self.remote_status(host, refresh=True) for host in hosts)
         else:
             rows, _ = self.screen.getmaxyx()
-            panel.index = self.navigate(key, panel.index, len(panel.entries), max(1, rows - 7 - self.queue_height(rows)))
+            panel.index = self.navigate(key, panel.index, len(panel.entries), max(1, rows - 7 - self.transfer_area_height(rows)))
 
     def select_row(self, selection):
         action, *position = selection
@@ -561,8 +610,18 @@ class Browser:
                         return
                 elif key == curses.KEY_F1:
                     self.show_text("Help", HELP)
-                elif key == curses.KEY_F4 or key == "\x1b":
-                    self.queue_focused = not self.queue_focused if key == curses.KEY_F4 else False
+                elif key == "\x0b":
+                    self.toggle_transfer_pane("queue_visible")
+                elif key == "\x0c":
+                    self.toggle_transfer_pane("log_visible")
+                elif key == curses.KEY_F4:
+                    if self.config.preferences.queue_visible:
+                        self.queue_index = self.displayed_job_index()
+                        self.queue_focused = not self.queue_focused
+                    else:
+                        self.status = "Ctrl+K shows the queue pane."
+                elif key == "\x1b":
+                    self.queue_focused = False
                 elif key == "S" or (key == "s" and self.queue_focused):
                     self.queue.enabled = True
                     self.status = "Queue started."
@@ -592,7 +651,9 @@ F6 renames locally. F7 creates a local directory.
 F8 toggles hidden files. F9 refreshes both panels.
 F11 or O opens theme options. F12 or S opens saved servers.
 
-F4 switches focus between the files and bottom queue pane.
+F4 switches focus between the files and the queue.
+Ctrl+K toggles the queue pane. Ctrl+L toggles the live log pane.
+The log follows the active job or the selected job when the queue has focus.
 Shift+S starts the queue. Shift+P pauses after the current transfer.
 With the queue focused, 1–4 set priority (highest first, ties by arrival).
 5 interrupts the active transfer and immediately runs the selected job.

@@ -19,7 +19,7 @@ Both panes default to the current directory. The left pane is local, and SSH end
 | Arrows, Enter | Navigate and open directories |
 | Ctrl+F | Filter filenames in the focused file pane as you type |
 | Ctrl+T | Toggle the remote directory cache |
-| Insert or Space | Mark or unmark a file or directory |
+| Insert or Space | Mark or unmark the current row and move to the next |
 | F2 | Go to a directory or open an SSH endpoint on the right |
 | F3 | Preview a local file |
 | F5 | Queue the marked items or the selected item |
@@ -34,9 +34,9 @@ Both panes default to the current directory. The left pane is local, and SSH end
 | F11 or O | Choose a theme |
 | F12 or S | Open saved servers from the browser |
 
-**Ctrl+F** filters the focused pane by a case-insensitive filename substring. Use **Up** and **Down** to select a match, **F5** to queue a copy, or **Enter** or **Right Arrow** to open a directory. **Enter** on a file keeps the filter, **Tab** keeps it and moves focus, and **Esc** clears it. Each pane keeps its filter until you change directories or clear it. While a filter is active, **F5** only queues items shown in the filtered list.
+**Ctrl+F** filters the focused pane by a case-insensitive filename substring. Use **Up** and **Down** to select a match, **Insert** to mark it, **F5** to queue a copy, or **Enter** or **Right Arrow** to open a directory. **Enter** on a file keeps the filter, **Tab** keeps it and moves focus, and **Esc** clears it. Each pane keeps its filter until you change directories or clear it. While a filter is active, **F5** only queues items shown in the filtered list.
 
-In a file pane, **F8** deletes the selected item or visible marked items after you confirm. This works on local and SSH files, and deletes directories recursively.
+Marked rows display an asterisk. In a file pane, **F8** deletes the selected item or visible marked items after you confirm. This works on local and SSH files, and deletes directories recursively.
 
 The bottom area shows the queue on the left and the live transfer log on the right. The log follows the active job while you browse and the selected job when the queue has focus. **Ctrl+K** toggles the queue and **Ctrl+L** toggles the log. The visible pane fills the bottom area when the other is hidden. The app saves both visibility settings.
 

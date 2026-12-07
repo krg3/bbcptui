@@ -124,8 +124,8 @@ class Panel:
         entry = self.selected
         if entry and entry.name != ".." and entry.kind in ("f", "d"):
             self.marked.symmetric_difference_update({entry.name})
-            if advance:
-                self.index = clamp(self.index + 1, len(self.entries))
+        if advance:
+            self.index = clamp(self.index + 1, len(self.entries))
 
     def selected_items(self):
         marked = [entry for entry in self.entries if entry.name in self.marked]
@@ -414,8 +414,8 @@ class Browser:
         self.draw(rows - 2, 1, self.status)
         if not self.status:
             if not self.queue_focused:
-                self.buttons(rows - 2, 1, (("^F Filter", "\x06"), ("H Hidden", "H"),
-                                           ("^T Cache", "\x14")), gap=2)
+                self.buttons(rows - 2, 1, (("^F Filter", "\x06"), ("Ins Mark", curses.KEY_IC),
+                                           ("H Hidden", "H"), ("^T Cache", "\x14")), gap=2)
             self.buttons(rows - 2, columns - 16, (("^K Queue", "\x0b"), ("^L Log", "\x0c")), gap=2)
         if refresh:
             self.screen.refresh()
@@ -435,7 +435,8 @@ class Browser:
                 buttons = (("Enter OK", "\n"), ("Esc Cancel", "\x1b"))
             else:
                 buttons = (("↑ Up", curses.KEY_UP), ("↓ Down", curses.KEY_DOWN),
-                           ("Enter Open/Keep", "\n"), ("F5 Copy", curses.KEY_F5),
+                           ("↵ Open/Keep", "\n"), ("Ins Mark", curses.KEY_IC),
+                           ("F5 Copy", curses.KEY_F5), ("F8 Del", curses.KEY_F8),
                            ("Esc Clear", "\x1b"))
             self.buttons(rows - 1, 0, buttons)
             limit = max(1, columns - len(label) - 3)
@@ -454,7 +455,10 @@ class Browser:
                 if key in ("\t", curses.KEY_BTAB):
                     self.cycle_focus(backwards=key == curses.KEY_BTAB)
                     return value
-                if key in (curses.KEY_RIGHT, curses.KEY_F5):
+                if key == curses.KEY_IC:
+                    filter_panel.mark()
+                    continue
+                if key in (curses.KEY_RIGHT, curses.KEY_F5, curses.KEY_F8):
                     self.browser_key(key)
                     return value
                 selected = filter_panel.selected
@@ -871,7 +875,7 @@ Example  kyle@storage.example:/data/incoming
 From the shell  ./bbcptui ~/source user@host:/data/incoming
 SSH connections always open in the right pane. Set up SSH authentication and known hosts first. The remote host needs GNU find for browsing. The app checks for bbcp and can install a compatible copy over SFTP. Transfers use bbcp's direct data connection.
 
-Mark files with Space, press F5 to queue them to the opposite pane, then press Shift+S to start. If a transfer fails, the log stays visible. Use F4 and Enter to review an earlier job.
+Mark files or directories with Insert, press F5 to queue them to the opposite pane, then press Shift+S to start. If a transfer fails, the log stays visible. Use F4 and Enter to review an earlier job.
 
 FUNCTION KEYS
 
@@ -896,14 +900,14 @@ PgUp / PgDn         Move a page
 Home / End          Jump to the first or last item or page
 Enter / Right       Open a directory
 Left / Backspace    Go to the parent directory
-Insert / Space      Mark or unmark an item
+Insert / Space      Mark or unmark an item and move to the next row
 H                   Toggle hidden files in the focused pane
 Ctrl+F              Filter filenames as you type
 Ctrl+T              Toggle the remote directory cache
 Esc                 Clear the focused pane's filter, or leave the queue
 Ctrl+U / Backspace  Clear a text field or erase its last character
 
-Filtering uses a case-insensitive filename substring. Use Up or Down to select a match, F5 to queue a copy, or Enter or Right to open a directory. Enter on a file keeps the filter. Tab keeps it and moves focus. Changing directories clears it.
+Filtering uses a case-insensitive filename substring. Use Up or Down to select a match and Insert to mark it. Use F5 to queue a copy, F8 to delete, or Enter or Right to open a directory. Enter on a file keeps the filter. Tab keeps it and moves focus. Changing directories clears it.
 
 Remote listings are cached in memory for up to five minutes when enabled. The right pane shows [cached] when reusing a listing. Use F9 to fetch a fresh listing.
 

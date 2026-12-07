@@ -129,7 +129,9 @@ class Browser:
             return f"bbcp unavailable on {host}: {error}"
 
     def connect_panel(self, location):
-        self.panel.load(location)
+        side = 1 if location.host else self.focus
+        self.panels[side].load(location)
+        self.focus = side
         if location.host:
             self.status = f"Checking bbcp on {location.host}…"
             self.render()
@@ -192,29 +194,48 @@ class Browser:
         if panel.marked:
             self.draw(height - 1, x + 2, f"{len(panel.marked)} marked", "marked", width - 4)
 
-    def transfer_area_height(self, rows):
+    def transfer_panes(self):
         preferences = self.config.preferences
-        if rows < 12 or not (preferences.queue_visible or preferences.log_visible):
-            return 0
-        if not (self.queue.has_work or self.queue_focused):
+        queue_visible = preferences.queue_visible and (self.queue.has_work or self.queue_focused)
+        log_visible = preferences.log_visible and (queue_visible or self.queue.has_work or
+                                                    self.queue.latest_output is not None)
+        return queue_visible, log_visible
+
+    def transfer_area_height(self, rows):
+        if rows < 12 or not any(self.transfer_panes()):
             return 0
         return min(9, max(4, rows // 3), rows - 8)
 
+    def displayed_log(self):
+        job = self.queue.active
+        if self.queue_focused and self.queue.jobs:
+            job = self.queue.jobs[self.queue_index]
+        if job:
+            return job.source, job.output.rstrip() or job.state
+        if self.queue.latest_output is not None:
+            last_job, output = self.queue.latest_output
+            return last_job.source, output
+        return None, "No transfer output."
+
     def displayed_job_index(self):
-        if not self.queue_focused and self.queue.active:
-            return next(i for i, job in enumerate(self.queue.jobs) if job is self.queue.active)
-        return self.queue_index
+        if self.queue_focused:
+            return self.queue_index
+        job = self.queue.active
+        if job is None and not self.queue.has_work and self.queue.latest_output is not None:
+            job, _ = self.queue.latest_output
+        return next((i for i, candidate in enumerate(self.queue.jobs) if candidate is job),
+                    self.queue_index)
 
     def transfer_buttons(self, row, width):
         labels = ("Shift+S Start", "Shift+P Pause") if width >= 38 else ("⇧S Start", "⇧P Pause")
         self.buttons(row, 10 if width >= 38 else 9, tuple(zip(labels, ("S", "P"))), gap=2)
 
-    def draw_queue(self, top, width, height, index):
+    def draw_queue(self, top, width, height, index, show_destination):
         jobs = self.queue.jobs
         self.frame(top, 0, height, width, "Queue", self.queue_focused)
         self.transfer_buttons(top, width)
         heading = "Pri State       File"
-        if not self.config.preferences.log_visible:
+        if show_destination:
             heading += "  →  Destination"
         self.draw(top + 1, 2, heading, "marked", width - 4)
         room = height - 3
@@ -225,35 +246,34 @@ class Browser:
             style = "selection" if selected else "marked" if job is self.queue.active else "panel"
             self.draw(row, 1, " " * (width - 2), style)
             name = Path(job.source.path).name
-            if not self.config.preferences.log_visible:
+            if show_destination:
                 name += f"  →  {job.target}"
             self.draw(row, 2, f"{job.priority:<4}{job.state:<12}{name}", style, width - 4)
             self.mouse.bind(row, 1, width - 2, ("job", index_for_row), ("log", index_for_row))
         if not jobs:
             self.draw(top + 2, 2, "F5 queues a copy.", width=width - 4)
 
-    def draw_log(self, top, x, width, height, index):
-        job = self.queue.jobs[index] if self.queue.jobs else None
+    def draw_log(self, top, x, width, height):
+        source, output = self.displayed_log()
         title = "Transfer log"
+        name = Path(source.path).name if source else ""
         if x:
-            if job:
-                title += f" · {Path(job.source.path).name}"
-            self.frame(top, x, height, width, title, True)
+            self.frame(top, x, height, width, f"{title} · {name}" if name else title, True)
         else:
             self.frame(top, x, height, width, "Log", True)
             self.transfer_buttons(top, width)
-            if job:
-                self.draw(top + height - 1, 2, f" {Path(job.source.path).name} ", "marked", width - 4)
-        if job:
-            lines = [
-                part
-                for line in (job.output.rstrip() or job.state).splitlines()
-                for part in (textwrap.wrap(line, width - 4) or [""])
-            ]
-        else:
-            lines = ["No transfer output."]
+            if name:
+                self.draw(top + height - 1, 2, f" {name} ", "marked", width - 4)
+        lines = [
+            part
+            for line in output.splitlines()
+            for part in (textwrap.wrap(line, width - 4) or [""])
+        ]
         for row, line in enumerate(lines[-(height - 2):], top + 1):
             self.draw(row, x + 2, line, width=width - 4)
+        if source:
+            for row in range(top + 1, top + height - 1):
+                self.mouse.bind(row, x + 1, width - 2, None, ("open_log",))
 
     def toggle_transfer_pane(self, preference):
         visible = not getattr(self.config.preferences, preference)
@@ -285,14 +305,14 @@ class Browser:
         self.draw_panel(0, 0, left_width, panel_height)
         self.draw_panel(1, left_width, columns - left_width, panel_height)
         if bottom_height:
-            preferences = self.config.preferences
-            index = self.displayed_job_index()
-            queue_width = left_width if preferences.queue_visible and preferences.log_visible else columns
-            if preferences.queue_visible:
-                self.draw_queue(1 + panel_height, queue_width, bottom_height, index)
-            if preferences.log_visible:
-                log_x = queue_width if preferences.queue_visible else 0
-                self.draw_log(1 + panel_height, log_x, columns - log_x, bottom_height, index)
+            queue_visible, log_visible = self.transfer_panes()
+            queue_width = left_width if queue_visible and log_visible else columns
+            if queue_visible:
+                self.draw_queue(1 + panel_height, queue_width, bottom_height,
+                                self.displayed_job_index(), show_destination=not log_visible)
+            if log_visible:
+                log_x = queue_width if queue_visible else 0
+                self.draw_log(1 + panel_height, log_x, columns - log_x, bottom_height)
         if self.queue_focused:
             self.draw(rows - 1, 0, "Priority", "bar")
             shortcuts = tuple((digit, digit) for digit in "12345") + (
@@ -456,9 +476,8 @@ class Browser:
         while True:
             servers = self.config.preferences.servers
             items = [f"{server.name}  ·  {server.endpoint}" for server in servers]
-            side = "left" if self.focus == 0 else "right"
             key, index = self.menu(
-                f"Servers · Connect to {side} pane", items, index,
+                "Servers · Connect to right pane", items, index,
                 (("Enter Connect", "\n"), ("A Add", "a"), ("E Edit", "e"),
                  ("Del Remove", curses.KEY_DC), ("Esc Back", "\x1b")),
                 "Press A to add a server.",
@@ -578,6 +597,9 @@ class Browser:
                 self.panel.enter()
             elif action == "mark":
                 self.panel.mark(advance=False)
+        elif action == "open_log":
+            source, output = self.displayed_log()
+            self.show_text(str(source) if source else "Transfer log", output)
         else:
             (self.queue_index,) = position
             self.queue_focused = True
@@ -645,15 +667,16 @@ Enter opens a directory. Left arrow goes up one level.
 Insert or Space marks files and directories.
 Click to select, right-click to mark, double-click to open directories.
 Click the shortcut labels to run their actions.
-F2 opens a path or an SSH endpoint (user@host:/path).
+F2 opens a path. SSH endpoints (user@host:/path) open on the right.
 F3 previews a local file. F5 queues a copy to the other panel.
 F6 renames locally. F7 creates a local directory.
 F8 toggles hidden files. F9 refreshes both panels.
-F11 or O opens theme options. F12 or S opens saved servers.
+F11 or O opens theme options. F12 or S opens saved servers on the right.
 
 F4 switches focus between the files and the queue.
 Ctrl+K toggles the queue pane. Ctrl+L toggles the live log pane.
-The log follows the active job or the selected job when the queue has focus.
+The log follows the active or selected job and keeps the latest output after
+the queue drains. Double-click the log to see the full captured output.
 Shift+S starts the queue. Shift+P pauses after the current transfer.
 With the queue focused, 1–4 set priority (highest first, ties by arrival).
 5 interrupts the active transfer and immediately runs the selected job.
@@ -665,13 +688,17 @@ F10 or q quits."""
 
 def main():
     parser = argparse.ArgumentParser(description="Browse and queue bbcp transfers in a dual-pane terminal.")
-    parser.add_argument("left", nargs="?", default=".", help="left directory or user@host:/path")
+    parser.add_argument("left", nargs="?", default=".", help="left local directory")
     parser.add_argument("right", nargs="?", default=".", help="right directory or user@host:/path")
     parser.add_argument("--no-mouse", action="store_true", help="disable terminal mouse support")
     parser.add_argument("--no-remote-install", action="store_true",
                         help="check for remote bbcp without uploading it")
     parser.add_argument("--bbcp", help="path or command name for the bbcp executable")
     args = parser.parse_args()
+    left = Location.parse(args.left)
+    if left.host:
+        parser.error("SSH endpoints belong in the right pane. Pass a local directory as the first argument.")
+    right = Location.parse(args.right)
     bundled = sorted(path for path in ROOT.glob("vendor/bbcp/bin/*/bbcp") if os.access(path, os.X_OK))
     binary = shutil.which(args.bbcp) if args.bbcp else str(bundled[0]) if bundled else shutil.which("bbcp")
     if not binary:
@@ -681,7 +708,7 @@ def main():
     try:
         curses.wrapper(
             lambda screen: Browser(
-                screen, Location.parse(args.left), Location.parse(args.right), queue, config,
+                screen, left, right, queue, config,
                 mouse_enabled=not args.no_mouse,
             ).run()
         )

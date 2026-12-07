@@ -11,14 +11,14 @@ make
 ./bbcptui ~/source ~/destination
 ```
 
-Both panes default to the current directory. The launcher prefers the bundled executable and falls back to `bbcp` on PATH. Use `--bbcp /path/to/bbcp` to specify a different executable.
+Both panes default to the current directory. The left pane is local, and SSH endpoints open in the right pane. The launcher prefers the bundled executable and falls back to `bbcp` on PATH. Use `--bbcp /path/to/bbcp` to specify a different executable.
 
 | Key | Action |
 | --- | --- |
 | Tab | Switch panes |
 | Arrows, Enter | Navigate and open directories |
 | Insert or Space | Mark or unmark a file or directory |
-| F2 | Go to a directory or SSH endpoint |
+| F2 | Go to a directory or open an SSH endpoint on the right |
 | F3 | Preview a local file |
 | F5 | Queue the marked items or the selected item |
 | F4 | Switch focus between the file browser and the queue pane |
@@ -32,7 +32,7 @@ Both panes default to the current directory. The launcher prefers the bundled ex
 
 The bottom area shows the queue on the left and the live transfer log on the right. The log follows the active job while you browse and the selected job when the queue has focus. **Ctrl+K** toggles the queue and **Ctrl+L** toggles the log. The visible pane fills the bottom area when the other is hidden. The app saves both visibility settings.
 
-The bottom area appears when work is pending or running and hides when the queue drains and focus is in the browser. Press **F4** with the queue enabled to focus it or review finished jobs. The queue lives in memory for the current session.
+The queue appears when work is pending or running. After it drains, the log keeps the latest output visible until you hide it with **Ctrl+L**. Double-click the log to open the full captured output. Press **F4** with the queue enabled to review finished jobs and earlier errors. The queue and its output live in memory for the current session.
 
 With queue focus, select a pending job and press **1–4** to set its priority. The queue starts higher priorities first and uses arrival order to break ties. New jobs start at priority **1**. Press **5** to interrupt the active transfer and run the selected job immediately, even while the queue is paused. A paused queue stays paused after that job. Interrupted jobs remain listed for manual retry, and partial destination files may need attention before retrying.
 
@@ -48,7 +48,7 @@ Mouse support is enabled when the terminal supports it. Run `./bbcptui --no-mous
 
 On first launch, bbcptui creates `~/.config/bbcptui/bbcptui.conf` if it is missing. The file stores the selected theme, each file pane's hidden-file setting, queue and log visibility, and saved server profiles. **F11** lets you choose Blue, Dracula, or Solarized. Press **Enter** to apply and save the theme immediately. Terminals with fewer than 256 colors use simplified palettes.
 
-Open **F12** to manage servers. Press **A** to add a display name and an endpoint such as `user@server.example:/data/incoming`, **E** to edit, or **Delete** to remove the selected profile. Press **Enter** to open that endpoint in the active pane. Profiles store the endpoint and display name. SSH handles authentication through your existing configuration.
+Open **F12** to manage servers. Press **A** to add a display name and an endpoint such as `user@server.example:/data/incoming`, **E** to edit, or **Delete** to remove the selected profile. Press **Enter** to open that endpoint in the right pane. Profiles store the endpoint and display name. SSH handles authentication through your existing configuration.
 
 ## SSH transfers
 

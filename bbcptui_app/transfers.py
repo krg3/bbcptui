@@ -130,6 +130,7 @@ class TransferQueue:
         self.log = None
         self.stop_state = None
         self.urgent = None
+        self.latest_output = None
 
     @property
     def has_work(self):
@@ -156,11 +157,19 @@ class TransferQueue:
             finished = self.process.poll()
             end = os.fstat(self.log.fileno()).st_size
             self.active.output = os.fsdecode(os.pread(self.log.fileno(), 8192, max(0, end - 8192)))
+            if self.active.output.strip():
+                self.latest_output = (self.active, self.active.output)
             if finished is None:
                 return
             self.active.state = (
                 "Done" if finished == 0 else self.stop_state or "Failed"
             )
+            if self.active.state == "Failed" and not self.active.output.strip():
+                self.active.output = (
+                    f"bbcp exited with status {finished}" if finished > 0
+                    else f"bbcp terminated by signal {-finished}"
+                )
+                self.latest_output = (self.active, self.active.output)
             self.log.close()
             self.active = self.process = self.log = None
 
@@ -185,6 +194,7 @@ class TransferQueue:
         except (OSError, ValueError) as error:
             log.close()
             job.state, job.output = "Failed", str(error)
+            self.latest_output = (job, job.output)
             return
         self.log, self.active = log, job
         job.state, job.output = "Running", ""

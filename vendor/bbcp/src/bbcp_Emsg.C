@@ -2,7 +2,8 @@
 /*                                                                            */
 /*                           b b c p _ E m s g . C                            */
 /*                                                                            */
-/*(c) 2002-14 by the Board of Trustees of the Leland Stanford, Jr., University*//*      All Rights Reserved. See bbcp_Version.C for complete License Terms    *//*                            All Rights Reserved                             */
+/*(c) 2002-17 by the Board of Trustees of the Leland Stanford, Jr., University*/
+/*      All Rights Reserved. See bbcp_Version.C for complete License Terms    */
 /*   Produced by Andrew Hanushevsky for Stanford University under contract    */
 /*              DE-AC02-76-SFO0515 with the Department of Energy              */
 /*                                                                            */
@@ -27,6 +28,7 @@
   
 #include <errno.h>
 #include <stdio.h>
+#include <sstream>
 #include <string.h>
 #include "bbcp_Platform.h"
 #include "bbcp_Headers.h"
@@ -60,15 +62,14 @@ int bbcp_Fmsg(const char *sfx, const char *txt1, const char *txt2,
                                const char *txt5, const char *txt6)
 {
    const char *bV[] = {txt2, txt3, txt4, txt5, txt6};
-   char *bP, buff[2048];
-   int i;
-
-   bP = buff + (sfx && bbcp_Debug.Trace
-      ? sprintf(buff, "bbcp_%s.%s: %s", bbcp_Debug.Who, sfx, txt1)
-      : sprintf(buff, "bbcp: %s", txt1));
-
-   for (i = 0; i < 5 && bV[i]; i++) bP += sprintf(bP, " %s", bV[i]);
-   strcpy(bP, "\n");
-   cerr <<buff;
+   std::ostringstream message;
+   if (sfx && bbcp_Debug.Trace)
+      message << "bbcp_" << bbcp_Debug.Who << '.' << sfx << ": ";
+   else
+      message << "bbcp: ";
+   message << txt1;
+   for (int i = 0; i < 5 && bV[i]; i++) message << ' ' << bV[i];
+   message << '\n';
+   cerr << message.str();
    return -1;
 }

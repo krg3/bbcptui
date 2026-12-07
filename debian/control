@@ -1,0 +1,16 @@
+Source: bbcptui
+Section: utils
+Priority: optional
+Maintainer: Kyle Grablander <kyle.grablander@gmail.com>
+Build-Depends: debhelper-compat (= 13), libssl-dev, zlib1g-dev, libnsl-dev
+Standards-Version: 4.7.2
+Homepage: https://github.com/krg3/bbcptui
+
+Package: bbcptui
+Architecture: amd64
+Depends: ${shlibs:Depends}, ${misc:Depends}, python3 (>= 3.10), openssh-client, findutils
+Description: Dual-pane terminal file browser and transfer queue for bbcp
+ Browse local and SSH directories, queue file and directory transfers, and
+ track live output in a Midnight Commander-inspired interface.
+ .
+ The package includes a private copy of the bbcp transfer engine.

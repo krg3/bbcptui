@@ -1,0 +1,29 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: bbcptui
+Source: https://github.com/krg3/bbcptui
+
+Files: *
+Copyright: bbcptui contributors
+License: LicenseRef-bbcptui
+ The bbcptui checkout does not declare a license for the terminal interface
+ or packaging files.
+
+Files: vendor/bbcp/*
+Copyright: 2002-2017 Board of Trustees of the Leland Stanford, Jr., University
+License: LGPL-3.0-or-later
+ The bbcp source headers state the GNU Lesser General Public License, version 3
+ or any later version. The full text ships as bbcp-COPYING.LESSER and is also
+ available on Debian in /usr/share/common-licenses/LGPL-3.
+
+Files: vendor/bbcp/LICENSE
+Copyright: 2007 Free Software Foundation, Inc.
+License: GPL-3.0-only
+ The upstream checkout includes the text of the GNU General Public License,
+ version 3, shipped in bbcp-LICENSE. On Debian it is also available in
+ /usr/share/common-licenses/GPL-3.
+
+Files: vendor/bbcp/src/NetLogger.*
+Copyright: Lawrence Berkeley National Laboratory
+License: NetLogger
+ The notice grants reproduction for non-commercial purposes when retained.
+ The full notice is included in NetLogger.h.

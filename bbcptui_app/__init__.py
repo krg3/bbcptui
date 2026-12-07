@@ -22,6 +22,10 @@ UP = (curses.KEY_UP, "k")
 DOWN = (curses.KEY_DOWN, "j")
 ENTER = ("\n", "\r", curses.KEY_ENTER)
 HELP_KEYS = ("?", curses.KEY_F1)
+FILE_NAVIGATION_KEYS = (
+    curses.KEY_UP, curses.KEY_DOWN, curses.KEY_PPAGE, curses.KEY_NPAGE,
+    curses.KEY_HOME, curses.KEY_END,
+)
 
 
 def screen_text(value, width):
@@ -374,13 +378,14 @@ class Browser:
             for number, label in enumerate(labels, 1)
         ))
 
-    def render(self):
+    def render(self, refresh=True):
         self.mouse.clear()
         self.screen.erase()
         rows, columns = self.screen.getmaxyx()
         if rows < 12 or columns < 54:
             self.draw(0, 0, "Resize terminal to at least 54 × 12. F10 quits.")
-            self.screen.refresh()
+            if refresh:
+                self.screen.refresh()
             return
         self.draw(0, 0, " " * columns, "bar")
         self.draw(0, 1, "bbcp", "bar")
@@ -412,19 +417,27 @@ class Browser:
                 self.buttons(rows - 2, 1, (("^F Filter", "\x06"), ("H Hidden", "H"),
                                            ("^T Cache", "\x14")), gap=2)
             self.buttons(rows - 2, columns - 16, (("^K Queue", "\x0b"), ("^L Log", "\x0c")), gap=2)
-        self.screen.refresh()
+        if refresh:
+            self.screen.refresh()
 
-    def prompt(self, label, initial="", on_change=None):
+    def prompt(self, label, initial="", filter_panel=None):
         value = initial
         while True:
             self.tick_transfers()
-            if on_change is not None:
-                self.render()
+            if filter_panel is not None:
+                # Draw the live list and its prompt before sending one frame to the terminal.
+                self.render(refresh=False)
             self.mouse.clear()
             rows, columns = self.screen.getmaxyx()
             self.draw(rows - 2, 0, " " * columns, "bar")
             self.draw(rows - 1, 0, " " * columns, "bar")
-            self.buttons(rows - 1, 0, (("Enter OK", "\n"), ("Esc Cancel", "\x1b")))
+            if filter_panel is None:
+                buttons = (("Enter OK", "\n"), ("Esc Cancel", "\x1b"))
+            else:
+                buttons = (("↑ Up", curses.KEY_UP), ("↓ Down", curses.KEY_DOWN),
+                           ("Enter Open/Keep", "\n"), ("F5 Copy", curses.KEY_F5),
+                           ("Esc Clear", "\x1b"))
+            self.buttons(rows - 1, 0, buttons)
             limit = max(1, columns - len(label) - 3)
             self.draw(rows - 2, 1, label + " " + value[-limit:] + "▏", "bar")
             self.screen.refresh()
@@ -432,21 +445,32 @@ class Browser:
                 key = self.read_key()
             except curses.error:
                 continue
-            if key in ENTER:
-                return value
-            if on_change is not None and key in ("\t", curses.KEY_BTAB):
-                self.cycle_focus(backwards=key == curses.KEY_BTAB)
-                return value
             if key == "\x1b":
                 return None
+            if filter_panel is not None:
+                if key in FILE_NAVIGATION_KEYS:
+                    self.move_file_selection(key)
+                    continue
+                if key in ("\t", curses.KEY_BTAB):
+                    self.cycle_focus(backwards=key == curses.KEY_BTAB)
+                    return value
+                if key in (curses.KEY_RIGHT, curses.KEY_F5):
+                    self.browser_key(key)
+                    return value
+                selected = filter_panel.selected
+                if key in ENTER and selected and selected.kind == "d" and selected.name != "..":
+                    filter_panel.enter()
+                    return value
+            if key in ENTER:
+                return value
             if key in (curses.KEY_BACKSPACE, "\b", "\x7f"):
                 value = value[:-1]
             elif key == "\x15":
                 value = ""
             elif isinstance(key, str) and key.isprintable():
                 value += key
-            if on_change is not None:
-                on_change(value)
+            if filter_panel is not None:
+                filter_panel.filter_by(value)
 
     def show_help(self):
         self.show_text("Help", HELP, wrap=True)
@@ -688,7 +712,7 @@ class Browser:
     def browser_key(self, key):
         panel = self.panel
         if key == "\x06":
-            value = self.prompt("Filter filenames", panel.query, on_change=panel.filter_by)
+            value = self.prompt("Filter filenames", panel.query, filter_panel=panel)
             if value is None:
                 panel.filter_by("")
         elif key in ENTER or key == curses.KEY_RIGHT:
@@ -720,8 +744,13 @@ class Browser:
             panel.hidden = not panel.hidden
             panel.refresh()
         else:
-            rows, _ = self.screen.getmaxyx()
-            panel.index = self.navigate(key, panel.index, len(panel.entries), max(1, rows - 7 - self.transfer_area_height(rows)))
+            self.move_file_selection(key)
+
+    def move_file_selection(self, key):
+        panel = self.panel
+        rows, _ = self.screen.getmaxyx()
+        page = max(1, rows - 7 - self.transfer_area_height(rows))
+        panel.index = self.navigate(key, panel.index, len(panel.entries), page)
 
     def select_row(self, selection):
         action, *position = selection
@@ -874,7 +903,7 @@ Ctrl+T              Toggle the remote directory cache
 Esc                 Clear the focused pane's filter, or leave the queue
 Ctrl+U / Backspace  Clear a text field or erase its last character
 
-Filtering uses a case-insensitive filename substring. Enter keeps the filter, Tab keeps it and moves focus, and changing directories clears it. F5 and F8 act on visible marked items or the selected item.
+Filtering uses a case-insensitive filename substring. Use Up or Down to select a match, F5 to queue a copy, or Enter or Right to open a directory. Enter on a file keeps the filter. Tab keeps it and moves focus. Changing directories clears it.
 
 Remote listings are cached in memory for up to five minutes when enabled. The right pane shows [cached] when reusing a listing. Use F9 to fetch a fresh listing.
 
@@ -918,8 +947,12 @@ def main():
     if left.host:
         parser.error("SSH endpoints belong in the right pane. Pass a local directory as the first argument.")
     right = Location.parse(args.right)
-    bundled = sorted(path for path in ROOT.glob("vendor/bbcp/bin/*/bbcp") if os.access(path, os.X_OK))
-    binary = shutil.which(args.bbcp) if args.bbcp else str(bundled[0]) if bundled else shutil.which("bbcp")
+    if args.bbcp:
+        binary = shutil.which(args.bbcp)
+    else:
+        candidates = [ROOT / "bbcp", *sorted(ROOT.glob("vendor/bbcp/bin/*/bbcp"))]
+        binary = next((str(path) for path in candidates if path.is_file() and os.access(path, os.X_OK)),
+                      None) or shutil.which("bbcp")
     if not binary:
         parser.error("bbcp executable not found. Run make or provide --bbcp.")
     config = Config(Path.home() / ".config" / "bbcptui" / "bbcptui.conf")

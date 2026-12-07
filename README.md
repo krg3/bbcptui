@@ -34,7 +34,7 @@ Both panes default to the current directory. The left pane is local, and SSH end
 | F11 or O | Choose a theme |
 | F12 or S | Open saved servers from the browser |
 
-**Ctrl+F** filters the focused pane by a case-insensitive filename substring. Press **Enter** to keep the filter, **Tab** to keep it and move focus, or **Esc** to clear it. Each pane keeps its filter until you change directories or clear it. While a filter is active, **F5** only queues items shown in the filtered list.
+**Ctrl+F** filters the focused pane by a case-insensitive filename substring. Use **Up** and **Down** to select a match, **F5** to queue a copy, or **Enter** or **Right Arrow** to open a directory. **Enter** on a file keeps the filter, **Tab** keeps it and moves focus, and **Esc** clears it. Each pane keeps its filter until you change directories or clear it. While a filter is active, **F5** only queues items shown in the filtered list.
 
 In a file pane, **F8** deletes the selected item or visible marked items after you confirm. This works on local and SSH files, and deletes directories recursively.
 
@@ -74,12 +74,21 @@ Use a DNS name or an IPv4 address that both endpoints can resolve or reach. Conf
 
 On connection, bbcptui looks for an executable `~/.bbcp` and then for `bbcp` on the remote PATH. It runs the candidate with `-#` and checks the version prefix used by the bundled bbcp. If neither is compatible and `~/.bbcp` is absent, bbcptui can upload the local executable over SFTP to a matching Linux system and CPU architecture. It tests the uploaded binary on the remote machine before installing it at `~/.bbcp`. An existing file or symlink at that path is preserved. Use `--no-remote-install` to check compatibility without uploading.
 
-Browsing remains available if the bbcp check or upload fails. Install a compatible bbcp on the remote PATH or at `~/.bbcp` if the local build cannot run there, then press **F9** to check again. The actual transfer still uses bbcp's direct TCP data connection. For uploads and downloads involving a single remote machine, bbcptui selects that remote machine as the listener.
+If a server already has a 14.04 executable at `~/.bbcp`, move it aside or install a compatible 17.12 executable remotely before reconnecting. The app preserves existing remote files. Browsing remains available if the bbcp check or upload fails. Install a compatible bbcp on the remote PATH or at `~/.bbcp` if the local build cannot run there, then press **F9** to check again. The actual transfer still uses bbcp's direct TCP data connection. For uploads and downloads involving a single remote machine, bbcptui selects that remote machine as the listener.
 
 If bbcp reports insufficient space, check free blocks and inodes on the **destination** filesystem with `df -h /destination/path` and `df -i /destination/path`, running them on the receiving host. The bundled build reports the destination path and the block or inode shortage, and handles filesystems that do not report inode counts. A pre-existing remote bbcp executable needs the updated build to report those details when it is the receiver.
 
 Local destination conflicts fail the job. Remote destination conflicts follow bbcp's default behavior, including merging into an existing directory during a recursive copy. The TUI does not enable forced overwrites. Review any partial files after cancelling or retrying a transfer.
 
+## Linux packages
+
+Both packages install `bbcptui` on PATH and include a private copy of bbcp. The packaging version is 1.1 and the bundled bbcp version is 17.12.00.00.0.
+
+- **Debian 13 (amd64)**. Install the built package with `sudo apt install ./bbcptui_1.1_amd64.deb`. To rebuild on Debian, install `build-essential debhelper libssl-dev zlib1g-dev libnsl-dev` and run `dpkg-buildpackage -b -us -uc` from this checkout. The build writes the package one directory above the checkout.
+- **Arch Linux (x86_64)**. With `base-devel` available, run `makepkg -s` from this checkout. Install the result with `sudo pacman -U ./bbcptui-1.1-1-x86_64.pkg.tar.zst`.
+
+The binary packages are platform-specific. The bundled source includes a NetLogger notice granting reproduction for non-commercial purposes. The bbcptui checkout does not declare a license for the TUI itself.
+
 ## Upstream source
 
-`vendor/bbcp` contains upstream revision `64af83266da5ebb3fdc2f012ac7f5ce0230bc648` and its GPL-3.0 license. The bundled build uses loopback for local-to-local transfers and rejects filenames that cannot be encoded by bbcp's transfer protocol.
+`vendor/bbcp` contains bbcp 17.12.00.00.0 from the [University of Arizona archive](https://ava.genome.arizona.edu/pub/bbcp-17.12.00.00.0.tar.gz), which records revision `2fbc563b6c8b16623c4064cf4da95642dc2e3453`. The original archive has SHA-256 `e9a66c9fd1c0533535a7b61bff0fe8b1d93d2afda9cf3e11551905eda9893e5a`. The vendor tree includes the LGPL-3.0 text and its GPL-3.0 companion. Local changes preserve loopback copies, fix destination space checks, and validate file specifications against the transfer format.

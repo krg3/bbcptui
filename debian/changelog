@@ -1,0 +1,11 @@
+bbcptui (1.1) trixie; urgency=medium
+
+  * Bundle bbcp 17.12.00.00.0 and retain the local transfer fixes.
+
+ -- Kyle Grablander <kyle.grablander@gmail.com>  Tue, 08 Dec 2026 02:40:00 +0700
+
+bbcptui (1.0) unstable; urgency=medium
+
+  * Package bbcptui and its bundled bbcp transfer engine.
+
+ -- Kyle Grablander <kyle.grablander@gmail.com>  Tue, 08 Dec 2026 00:55:35 +0700

@@ -1,3 +1,12 @@
 __pycache__/
 /vendor/bbcp/bin/
 /vendor/bbcp/obj/
+/dist/
+/src/
+/pkg/
+/*.pkg.tar.*
+/debian/.debhelper/
+/debian/bbcptui/
+/debian/bbcptui.*
+/debian/files
+/debian/debhelper-build-stamp

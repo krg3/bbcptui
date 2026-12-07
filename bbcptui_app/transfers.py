@@ -87,7 +87,7 @@ class Entry:
 class DirectoryProgress:
     # bbcp's percentage messages are for one file. Its verbose output also
     # reports the indexed total and emits one completion line per copied file.
-    total_line = re.compile(rb"^bbcp: Copying (\d+) files? in ")
+    total_line = re.compile(rb"^bbcp: Copying (\d+) files?(?: and \d+ links?)? in ")
     completion_line = re.compile(rb"^File .+ created; \d+ bytes at .*B/s")
 
     def __init__(self):

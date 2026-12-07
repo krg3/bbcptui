@@ -1,0 +1,167 @@
+import os
+import platform
+import re
+import shlex
+import subprocess
+import tempfile
+from pathlib import Path
+
+SSH_OPTIONS = [
+    "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=5",
+]
+VERSION = re.compile(r"\d{2}\.\d{2}\.\d{2}\.\d{2}(?:\.\d+)*")
+ARCHITECTURES = {"amd64": "x86_64", "arm64": "aarch64"}
+
+
+def ssh_command(host, script):
+    return ["ssh", *SSH_OPTIONS, host, "sh -c " + shlex.quote(script)]
+
+
+def bbcp_ssh(host, executable):
+    login = ("-l", "%U") if "@" in host else ()
+    return " ".join(("ssh", "-x", "-a", *SSH_OPTIONS, "%4", "%I", *login, "%H", executable))
+
+
+def output_text(result):
+    return os.fsdecode(result.stdout).strip()
+
+
+def command_error(result):
+    detail = os.fsdecode(result.stderr).strip() or output_text(result)
+    return detail.splitlines()[-1] if detail else f"exit code {result.returncode}"
+
+
+def run_ssh(host, script, timeout=10):
+    try:
+        result = subprocess.run(
+            ssh_command(host, script), stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise OSError("Remote bbcp check timed out over SSH") from error
+    if result.returncode:
+        raise OSError(command_error(result))
+    return output_text(result)
+
+
+def sftp_quote(path):
+    if "\n" in path or "\r" in path:
+        raise ValueError("SFTP paths cannot contain line breaks")
+    return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+class RemoteBBCP:
+    def __init__(self, binary, allow_install=True):
+        self.binary = binary
+        self.allow_install = allow_install
+        self.ready = {}
+        self.errors = {}
+        self.version = None
+
+    def executable(self, host):
+        if host in self.ready:
+            return self.ready[host][0]
+        detail = self.errors.get(host, "Connect to the server first")
+        raise OSError(f"{host} has no verified bbcp: {detail}")
+
+    def check(self, host, refresh=False):
+        if host in self.ready and not refresh:
+            return self.ready[host][1]
+        self.ready.pop(host, None)
+        try:
+            executable, status = self.prepare(host)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            self.errors[host] = str(error)
+            raise
+        self.errors.pop(host, None)
+        self.ready[host] = executable, status
+        return status
+
+    def local_version(self):
+        if self.version is None:
+            result = subprocess.run(
+                [self.binary, "-#"], stdin=subprocess.DEVNULL, capture_output=True, timeout=5,
+            )
+            version = output_text(result)
+            if result.returncode or not VERSION.fullmatch(version):
+                raise OSError("Could not read the local bbcp version")
+            self.version = version[:11]
+        return self.version
+
+    def prepare(self, host):
+        protocol = self.local_version()
+        # Upstream compares the first 11 characters when checking its peer.
+        probe = f"""
+compatible() {{
+    version=$("$1" '-#' </dev/null 2>/dev/null) || return 1
+    case "$version" in {protocol}|{protocol}.*) return 0;; *) return 1;; esac
+}}
+if [ -f "$HOME/.bbcp" ] && [ -x "$HOME/.bbcp" ] && compatible "$HOME/.bbcp"; then
+    printf '%s\\n' home
+elif compatible bbcp; then
+    printf '%s\\n' path
+elif [ -e "$HOME/.bbcp" ] || [ -L "$HOME/.bbcp" ]; then
+    printf '%s\\n' existing
+else
+    printf '%s\\n' missing
+    uname -s
+    uname -m
+fi
+"""
+        response = run_ssh(host, probe).splitlines()
+        if response == ["home"]:
+            return "~/.bbcp", "Using ~/.bbcp"
+        if response == ["path"]:
+            return "bbcp", "Using bbcp on remote PATH"
+        if response == ["existing"]:
+            raise OSError("Existing ~/.bbcp is incompatible or cannot run")
+        if len(response) != 3 or response[0] != "missing":
+            raise OSError("Unexpected output from the remote bbcp check")
+        if not self.allow_install:
+            raise OSError("No compatible bbcp found; remote installation is disabled")
+        _, system, machine = response
+        local_machine = platform.machine()
+        if (system != "Linux" or platform.system() != system or
+                ARCHITECTURES.get(machine, machine) != ARCHITECTURES.get(local_machine, local_machine)):
+            raise OSError(f"Install a compatible bbcp on the remote host ({system} {machine})")
+        self.install(host, protocol)
+        return "~/.bbcp", "Installed ~/.bbcp"
+
+    def install(self, host, protocol):
+        stage = run_ssh(
+            host, 'cd "$HOME" && dir=$(mktemp -d .bbcp-install.XXXXXXXXXX) && printf "%s/%s\\n" "$PWD" "$dir"',
+        )
+        if not stage.startswith("/") or not re.fullmatch(r"\.bbcp-install\.[A-Za-z0-9]{10}", Path(stage).name):
+            raise OSError("Unexpected remote staging directory")
+        candidate = f"{stage}/bbcp"
+        quoted_stage = shlex.quote(stage)
+        quoted_candidate = shlex.quote(candidate)
+        try:
+            with tempfile.TemporaryDirectory() as local_stage:
+                upload = Path(local_stage) / "bbcp"
+                upload.symlink_to(self.binary)
+                batch = f"put {sftp_quote(str(upload))} {sftp_quote(candidate)}\n"
+                try:
+                    result = subprocess.run(
+                        ["sftp", *SSH_OPTIONS, "-b", "-", host], input=os.fsencode(batch),
+                        capture_output=True, timeout=45,
+                    )
+                except subprocess.TimeoutExpired as error:
+                    raise OSError("SFTP upload timed out") from error
+                if result.returncode:
+                    raise OSError(f"SFTP upload failed: {command_error(result)}")
+            run_ssh(host, f"""
+set -e
+chmod 700 -- {quoted_candidate}
+version=$({quoted_candidate} '-#' </dev/null)
+case "$version" in
+    {protocol}|{protocol}.*) ;;
+    *) printf '%s\\n' 'Uploaded bbcp reported an incompatible version' >&2; exit 1;;
+esac
+ln -T -- {quoted_candidate} "$HOME/.bbcp"
+""")
+        finally:
+            try:
+                run_ssh(host, f"rm -f -- {quoted_candidate}; rmdir -- {quoted_stage}")
+            except (OSError, subprocess.SubprocessError):
+                # A lost SSH session can leave the private staging directory behind.
+                pass

@@ -21,12 +21,31 @@ Both panes default to the current directory. The launcher prefers the bundled ex
 | F2 | Go to a directory or SSH endpoint |
 | F3 | Preview a local file |
 | F5 | Queue the marked items or the selected item |
-| F4 | Open the queue or return to the browser |
+| F4 | Switch focus between the file browser and the queue pane |
+| Shift+S, Shift+P | Start the queue or pause after the active transfer |
 | F6, F7 | Rename a local item or create a local directory |
 | F8, F9 | Toggle hidden files or refresh both panes |
 | F1, F10 | Help or quit |
+| F11 or O | Choose a theme |
+| F12 or S | Open saved servers from the browser |
 
-In the queue, press **S** to run pending jobs in order, **P** to pause after the current job, or **C** to cancel the active job and pause the queue. Press **Enter** for the selected job's output, **R** to put a failed or cancelled job back in the pending state, and **Delete** to remove an inactive job. The queue lives in memory for the current session. Refresh the browser with F9 after a transfer to see the new files.
+The queue pane appears below the file browser when work is pending or running. It hides when the queue drains and focus is in the browser. Press **F4** to focus the queue or review finished jobs. The queue lives in memory for the current session.
+
+With queue focus, select a pending job and press **1–4** to set its priority. The queue starts higher priorities first and uses arrival order to break ties. New jobs start at priority **1**. Press **5** to interrupt the active transfer and run the selected job immediately, even while the queue is paused. A paused queue stays paused after that job. Interrupted jobs remain listed for manual retry, and partial destination files may need attention before retrying.
+
+Press **C** to cancel the active job and pause the queue, **Enter** to see the selected job's output, **R** to retry a failed, cancelled, or interrupted job, or **Delete** to remove an inactive job. Refresh the file browser with F9 to see newly transferred files.
+
+## Mouse controls
+
+Click a file or directory to select it, right-click to mark or unmark it, and double-click a directory to open it. Click shortcut labels to run their actions, including **Copy**, **Start**, **Pause**, **Options**, and **Servers**. In the queue, click a job to select it, click a priority number to assign it, or double-click a job to see its output.
+
+Mouse support is enabled when the terminal supports it. Run `./bbcptui --no-mouse` to keep mouse input with the terminal, for example when selecting terminal text.
+
+## Preferences and saved servers
+
+On first launch, bbcptui creates `~/.config/bbcptui/bbcptui.conf` if it is missing. The file stores the selected theme, each pane's hidden-file setting, and saved server profiles. **F11** lets you choose Blue, Dracula, or Solarized. Press **Enter** to apply and save the theme immediately. Terminals with fewer than 256 colors use simplified palettes.
+
+Open **F12** to manage servers. Press **A** to add a display name and an endpoint such as `user@server.example:/data/incoming`, **E** to edit, or **Delete** to remove the selected profile. Press **Enter** to open that endpoint in the active pane. Profiles store the endpoint and display name. SSH handles authentication through your existing configuration.
 
 ## SSH transfers
 
@@ -34,7 +53,11 @@ In the queue, press **S** to run pending jobs in order, **P** to pause after the
 ./bbcptui ~/source user@server.example:/data/incoming
 ```
 
-Use a DNS name or an IPv4 address that both endpoints can resolve or reach. Install bbcp on the remote PATH, ensure the remote machine has GNU `find`, and configure SSH authentication and known hosts before opening the browser. SSH runs in batch mode. bbcp uses a direct TCP data connection in addition to SSH, so the listening endpoint must accept connections from the other endpoint. For uploads and downloads involving a single remote machine, the TUI selects that remote machine as the listener.
+Use a DNS name or an IPv4 address that both endpoints can resolve or reach. Configure SSH authentication and known hosts before connecting, and make sure the remote machine has GNU `find` for browsing. SSH runs in batch mode.
+
+On connection, bbcptui looks for an executable `~/.bbcp` and then for `bbcp` on the remote PATH. It runs the candidate with `-#` and checks the version prefix used by the bundled bbcp. If neither is compatible and `~/.bbcp` is absent, bbcptui can upload the local executable over SFTP to a matching Linux system and CPU architecture. It tests the uploaded binary on the remote machine before installing it at `~/.bbcp`. An existing file or symlink at that path is preserved. Use `--no-remote-install` to check compatibility without uploading.
+
+Browsing remains available if the bbcp check or upload fails. Install a compatible bbcp on the remote PATH or at `~/.bbcp` if the local build cannot run there, then press **F9** to check again. The actual transfer still uses bbcp's direct TCP data connection. For uploads and downloads involving a single remote machine, bbcptui selects that remote machine as the listener.
 
 Local destination conflicts fail the job. Remote destination conflicts follow bbcp's default behavior, including merging into an existing directory during a recursive copy. The TUI does not enable forced overwrites. Review any partial files after cancelling or retrying a transfer.
 

@@ -8,6 +8,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from subprocess import SubprocessError
 
+from .mouse import Mouse
+from .preferences import THEMES, Config, Server
+from .themes import init_palette
 from .transfers import Entry, Location, Transfer, TransferQueue
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -75,11 +78,12 @@ class Panel:
             previous = Path(self.location.path).name if entry.name == ".." else None
             self.load(self.location.child(entry.name), previous)
 
-    def mark(self):
+    def mark(self, advance=True):
         entry = self.selected
         if entry and entry.name != ".." and entry.kind in ("f", "d"):
             self.marked.symmetric_difference_update({entry.name})
-            self.index = clamp(self.index + 1, len(self.entries))
+            if advance:
+                self.index = clamp(self.index + 1, len(self.entries))
 
     def sources(self):
         if self.marked:
@@ -89,34 +93,46 @@ class Panel:
 
 
 class Browser:
-    def __init__(self, screen, left, right, queue):
+    def __init__(self, screen, left, right, queue, config, mouse_enabled=True):
         self.screen = screen
-        self.panels = [Panel(left), Panel(right)]
+        self.mouse = Mouse()
+        if mouse_enabled:
+            self.mouse.enable()
+        self.config = config
+        self.panels = [
+            Panel(left, hidden=config.preferences.left_hidden),
+            Panel(right, hidden=config.preferences.right_hidden),
+        ]
         self.queue = queue
         self.focus = 0
-        self.queue_view = False
+        self.queue_focused = False
         self.queue_index = 0
-        self.status = ""
-        self.palette = {}
-        if curses.has_colors():
-            for index, (name, foreground, background) in enumerate([
-                ("panel", curses.COLOR_WHITE, curses.COLOR_BLUE),
-                ("selection", curses.COLOR_BLACK, curses.COLOR_CYAN),
-                ("marked", curses.COLOR_YELLOW, curses.COLOR_BLUE),
-                ("bar", curses.COLOR_BLACK, curses.COLOR_CYAN),
-                ("key", curses.COLOR_WHITE, curses.COLOR_BLACK),
-            ], 1):
-                curses.init_pair(index, foreground, background)
-                self.palette[name] = curses.color_pair(index)
+        self.status = config.error
+        self.palette = init_palette(config.preferences.theme)
         for panel in self.panels:
             try:
                 panel.refresh()
+                if panel.location.host:
+                    self.status = self.remote_status(panel.location.host)
             except ERRORS as error:
-                self.status = str(error)
+                self.status = f"{self.status}  {error}".strip()
 
     @property
     def panel(self):
         return self.panels[self.focus]
+
+    def remote_status(self, host, refresh=False):
+        try:
+            return f"{host}: {self.queue.remote.check(host, refresh=refresh)}"
+        except ERRORS as error:
+            return f"bbcp unavailable on {host}: {error}"
+
+    def connect_panel(self, location):
+        self.panel.load(location)
+        if location.host:
+            self.status = f"Checking bbcp on {location.host}…"
+            self.render()
+            self.status = self.remote_status(location.host)
 
     def draw(self, y, x, value, style="panel", width=None, extra=0):
         rows, columns = self.screen.getmaxyx()
@@ -128,6 +144,23 @@ class Browser:
             attribute = self.palette.get(style, curses.A_REVERSE if style in ("bar", "selection") else 0)
             self.screen.addstr(y, x, screen_text(value, width), attribute | extra)
 
+    def read_key(self):
+        key = self.screen.get_wch()
+        return self.mouse.read() if key == curses.KEY_MOUSE else key
+
+    def buttons(self, row, column, buttons, gap=1):
+        rows, columns = self.screen.getmaxyx()
+        limit = columns - (row == rows - 1)
+        for shortcut, action in buttons:
+            if column >= limit:
+                break
+            key, _, label = shortcut.partition(" ")
+            width = len(shortcut) if label else len(key) + 1
+            self.draw(row, column, key, "key")
+            self.draw(row, column + len(key), f"{label} ", "bar")
+            self.mouse.bind(row, column, min(width, limit - column), action)
+            column += width + gap - 1
+
     def frame(self, top, x, height, width, title, active=True):
         self.draw(top, x, "┌" + "─" * (width - 2) + "┐")
         for row in range(top + 1, top + height - 1):
@@ -135,7 +168,9 @@ class Browser:
         self.draw(top + height - 1, x, "└" + "─" * (width - 2) + "┘")
         self.draw(top, x + 2, f" {title} ", "bar" if active else "panel", width - 4)
 
-    def draw_panel(self, panel, x, width, height, active):
+    def draw_panel(self, side, x, width, height):
+        panel = self.panels[side]
+        active = not self.queue_focused and self.focus == side
         self.frame(1, x, height, width, panel.location, active)
         self.draw(2, x + 2, "Name", "marked")
         self.draw(2, x + width - 11, "     Size", "marked")
@@ -150,68 +185,98 @@ class Browser:
             self.draw(row, x + 1, f"{prefix} {entry.name}", style, width - 13)
             size = str(entry.size) if entry.kind == "f" else {"d": "<DIR>", "l": "<LINK>"}.get(entry.kind, "")
             self.draw(row, x + width - 11, f"{size:>10}", style, 10)
+            index = panel.offset + row - 3
+            self.mouse.bind(row, x + 1, width - 2, ("file", side, index),
+                            ("open", side, index), ("mark", side, index))
         if panel.marked:
             self.draw(height - 1, x + 2, f"{len(panel.marked)} marked", "marked", width - 4)
 
-    def draw_queue(self, width, height):
+    def queue_height(self, rows):
+        if rows < 12 or not (self.queue.has_work or self.queue_focused):
+            return 0
+        return min(9, max(4, rows // 3), rows - 8)
+
+    def draw_queue(self, top, width, height):
         jobs = self.queue.jobs
-        self.frame(1, 0, height, width, "Transfer queue")
-        self.draw(2, 2, "State        Source  →  Destination", "marked")
-        room = height - 5
-        start = max(0, self.queue_index - room + 1)
-        for row, job in enumerate(jobs[start:start + room], 3):
-            style = "selection" if start + row - 3 == self.queue_index else "panel"
+        self.frame(top, 0, height, width, "Queue", self.queue_focused)
+        self.buttons(top, 10, (("Shift+S Start", "S"), ("Shift+P Pause", "P")), gap=2)
+        self.draw(top + 1, 2, "Prio  State        Source  →  Destination", "marked")
+        room = height - 3
+        # Follow the running job when the user is browsing files.
+        index = self.queue_index
+        if not self.queue_focused and self.queue.active:
+            index = next(i for i, job in enumerate(jobs) if job is self.queue.active)
+        start = max(0, index - room + 1)
+        for row, job in enumerate(jobs[start:start + room], top + 2):
+            selected = self.queue_focused and start + row - top - 2 == index
+            style = "selection" if selected else "marked" if job is self.queue.active else "panel"
             self.draw(row, 1, " " * (width - 2), style)
-            self.draw(row, 2, f"{job.state:<12} {job.source}  →  {job.target}", style, width - 4)
-        if jobs:
-            lines = jobs[self.queue_index].output.splitlines()
-            if lines:
-                self.draw(height - 1, 2, lines[-1], "marked", width - 4)
-        else:
-            self.draw(3, 2, "Use F5 in the browser to queue files and directories.")
+            self.draw(row, 2, f"{job.priority:<6}{job.state:<13}{job.source}  →  {job.target}",
+                      style, width - 4)
+            index_for_row = start + row - top - 2
+            self.mouse.bind(row, 1, width - 2, ("job", index_for_row), ("log", index_for_row))
+        if not jobs:
+            self.draw(top + 2, 2, "F5 queues a copy from the file browser.", width=width - 4)
+        elif jobs[index].output:
+            self.draw(top + height - 1, 2, jobs[index].output.splitlines()[-1],
+                      "marked", width - 4)
 
     def render(self):
+        self.mouse.clear()
         self.screen.erase()
         rows, columns = self.screen.getmaxyx()
-        if rows < 10 or columns < 54:
-            self.draw(0, 0, "Resize terminal to at least 54 × 10. F10 quits.")
+        if rows < 12 or columns < 54:
+            self.draw(0, 0, "Resize terminal to at least 54 × 12. F10 quits.")
             self.screen.refresh()
             return
         self.draw(0, 0, " " * columns, "bar")
-        self.draw(0, 1, "bbcp")
+        self.draw(0, 1, "bbcp", "bar")
+        self.buttons(0, 7, (("F11 Options", curses.KEY_F11), ("F12 Servers", curses.KEY_F12)), gap=2)
         pending = sum(job.state == "Pending" for job in self.queue.jobs)
-        activity = "Running" if self.queue.active else "Idle"
+        if self.queue.active:
+            activity = "Running" if self.queue.enabled or self.queue.active.priority == 5 else "Finishing"
+        else:
+            activity = "Paused" if pending and not self.queue.enabled else "Idle"
         summary = f"{activity} · {pending} pending"
         self.draw(0, columns - len(summary) - 1, summary, "bar")
-        if self.queue_view:
-            self.draw_queue(columns, rows - 3)
-            shortcuts = ("Enter Log", "S Start", "P Pause", "C Cancel", "R Retry", "Del Remove", "F4 Files")
+        queue_height = self.queue_height(rows)
+        panel_height = rows - 3 - queue_height
+        left_width = columns // 2
+        self.draw_panel(0, 0, left_width, panel_height)
+        self.draw_panel(1, left_width, columns - left_width, panel_height)
+        if queue_height:
+            self.draw_queue(1 + panel_height, columns, queue_height)
+        if self.queue_focused:
+            self.draw(rows - 1, 0, "Priority", "bar")
+            shortcuts = tuple((digit, digit) for digit in "12345") + (
+                ("Enter Log", "\n"), ("R Retry", "r"), ("C Cancel", "c"),
+                ("Del Remove", curses.KEY_DC), ("F4 Files", curses.KEY_F4),
+            )
+            self.buttons(rows - 1, 9, shortcuts)
         else:
-            left_width = columns // 2
-            self.draw_panel(self.panels[0], 0, left_width, rows - 3, self.focus == 0)
-            self.draw_panel(self.panels[1], left_width, columns - left_width, rows - 3, self.focus == 1)
-            shortcuts = ("1 Help", "2 Go to", "3 View", "4 Queue", "5 Copy", "6 Rename", "7 Mkdir",
-                         "8 Hidden", "9 Refresh", "10 Quit")
+            labels = ("Help", "Go to", "View", "Queue", "Copy", "Rename", "Mkdir",
+                      "Hidden", "Refresh", "Quit")
+            self.buttons(rows - 1, 0, (
+                (f"{number} {label}", getattr(curses, f"KEY_F{number}"))
+                for number, label in enumerate(labels, 1)
+            ))
         self.draw(rows - 2, 1, self.status)
-        position = 0
-        for shortcut in shortcuts:
-            key, label = shortcut.split(" ", 1)
-            self.draw(rows - 1, position, key, "key")
-            self.draw(rows - 1, position + len(key), f"{label} ", "bar")
-            position += len(shortcut)
         self.screen.refresh()
 
     def prompt(self, label, initial=""):
         value = initial
         while True:
             self.queue.tick()
+            self.mouse.clear()
             rows, columns = self.screen.getmaxyx()
             self.draw(rows - 2, 0, " " * columns, "bar")
+            self.draw(rows - 1, 0, " " * columns, "bar")
+            self.buttons(rows - 1, 0, (("Enter OK", "\n"), ("Esc Cancel", "\x1b")))
             limit = max(1, columns - len(label) - 3)
             self.draw(rows - 2, 1, label + " " + value[-limit:] + "▏", "bar")
             self.screen.refresh()
             try:
-                key = self.screen.get_wch()
+                key = self.read_key()
             except curses.error:
                 continue
             if key in ENTER:
@@ -230,16 +295,19 @@ class Browser:
         index = 0
         while True:
             self.queue.tick()
+            self.mouse.clear()
             self.screen.erase()
             rows, columns = self.screen.getmaxyx()
             if rows >= 5 and columns >= 8:
                 self.frame(0, 0, rows - 1, columns, title)
                 for row, line in enumerate(lines[index:index + rows - 3], 1):
                     self.draw(row, 2, line, width=columns - 4)
-                self.draw(rows - 1, 0, "Esc Close  ↑↓ Scroll", "bar")
+                self.buttons(rows - 1, 0, (
+                    ("Esc Close", "\x1b"), ("↑ Up", curses.KEY_UP), ("↓ Down", curses.KEY_DOWN),
+                ))
             self.screen.refresh()
             try:
-                key = self.screen.get_wch()
+                key = self.read_key()
             except curses.error:
                 continue
             if key in ("\x1b", "q", curses.KEY_F10) or key in ENTER:
@@ -260,24 +328,119 @@ class Browser:
 
     def queue_key(self, key):
         job = self.queue.jobs[self.queue_index] if self.queue.jobs else None
-        if key == "s":
-            self.queue.enabled = True
-            self.status = "Queue started"
-        elif key == "p":
-            self.queue.enabled = False
-            self.status = "Queue paused. The current transfer can finish."
-        elif key == "c" and self.queue.active:
+        if key == "c" and self.queue.active:
             self.queue.enabled = False
             self.queue.cancel()
             self.status = "Current transfer cancelled. Queue paused."
+        elif job and key in ("1", "2", "3", "4", "5") and job.state == "Pending":
+            self.queue.set_priority(job, int(key))
+            self.status = "Priority 5 will run immediately." if key == "5" else f"Priority set to {key}."
         elif job and key in ENTER:
             self.show_text(str(job.source), job.output or job.state)
-        elif job and key == "r" and job.state in ("Failed", "Cancelled"):
+        elif job and key == "r" and job.state in ("Failed", "Cancelled", "Interrupted"):
             job.state, job.output = "Pending", ""
-        elif job and key in (curses.KEY_DC, "\x7f") and job is not self.queue.active:
-            self.queue.jobs.pop(self.queue_index)
+        elif job and key in (curses.KEY_DC, "\x7f"):
+            self.queue.remove(self.queue_index)
         rows, _ = self.screen.getmaxyx()
-        self.queue_index = self.navigate(key, self.queue_index, len(self.queue.jobs), max(1, rows - 8))
+        page = max(1, self.queue_height(rows) - 3)
+        self.queue_index = self.navigate(key, self.queue_index, len(self.queue.jobs), page)
+
+    def menu(self, title, items, index, buttons, empty=""):
+        self.queue.tick()
+        self.mouse.clear()
+        self.screen.erase()
+        rows, columns = self.screen.getmaxyx()
+        page = max(1, rows - 4)
+        if rows >= 6 and columns >= 12:
+            self.frame(0, 0, rows - 2, columns, title)
+            start = max(0, index - page + 1)
+            for row, item in enumerate(items[start:start + page], 1):
+                style = "selection" if start + row - 1 == index else "panel"
+                self.draw(row, 1, " " * (columns - 2), style)
+                self.draw(row, 2, item, style, columns - 4)
+                item_index = start + row - 1
+                self.mouse.bind(row, 1, columns - 2, (item_index, None), (item_index, "\n"))
+            if not items:
+                self.draw(1, 2, empty, width=columns - 4)
+            self.draw(rows - 2, 1, self.status)
+            self.buttons(rows - 1, 0, buttons, gap=2)
+        else:
+            self.draw(0, 0, "Resize terminal or press Esc.")
+        self.screen.refresh()
+        try:
+            key = self.read_key()
+        except curses.error:
+            key = None
+        if isinstance(key, tuple):
+            index, key = key
+        return key, self.navigate(key, index, len(items), page)
+
+    def settings(self):
+        index = THEMES.index(self.config.preferences.theme)
+        while True:
+            current = self.config.preferences.theme
+            items = [f"{'*' if theme == current else ' '} {theme}" for theme in THEMES]
+            key, index = self.menu(
+                "Theme options", items, index, (("Enter Apply", "\n"), ("Esc Back", "\x1b")),
+            )
+            if key in ("\x1b", curses.KEY_F11):
+                return
+            if key in ENTER and THEMES[index] != current:
+                try:
+                    self.config.update(theme=THEMES[index])
+                    self.palette = init_palette(THEMES[index])
+                    self.status = f"{THEMES[index]} theme saved."
+                except ERRORS as error:
+                    self.status = str(error)
+
+    def edit_server(self, server=None):
+        name = self.prompt("Server name (Ctrl-U clears)", server.name if server else "")
+        if name is None:
+            return None
+        endpoint = self.prompt("user@host:/path (Ctrl-U clears)", server.endpoint if server else "")
+        if endpoint is None:
+            return None
+        return Server(name.strip(), endpoint.strip())
+
+    def servers(self):
+        index = 0
+        while True:
+            servers = self.config.preferences.servers
+            items = [f"{server.name}  ·  {server.endpoint}" for server in servers]
+            side = "left" if self.focus == 0 else "right"
+            key, index = self.menu(
+                f"Servers · Connect to {side} pane", items, index,
+                (("Enter Connect", "\n"), ("A Add", "a"), ("E Edit", "e"),
+                 ("Del Remove", curses.KEY_DC), ("Esc Back", "\x1b")),
+                "Press A to add a server.",
+            )
+            if key in ("\x1b", curses.KEY_F12):
+                return
+            selected = servers[index] if servers else None
+            try:
+                if key in ENTER and selected:
+                    self.status = f"Connecting to {selected.endpoint}…"
+                    rows, _ = self.screen.getmaxyx()
+                    self.draw(rows - 2, 0, self.status)
+                    self.screen.refresh()
+                    self.connect_panel(selected.location)
+                    return
+                if key == "a" or (key == "e" and selected):
+                    server = self.edit_server(selected if key == "e" else None)
+                    if server is None:
+                        continue
+                    if key == "a":
+                        self.config.update(servers=(*servers, server))
+                        index = len(servers)
+                    else:
+                        self.config.update(servers=(*servers[:index], server, *servers[index + 1:]))
+                    self.status = f"Saved {server.name}"
+                elif key in (curses.KEY_DC, "\x7f") and selected:
+                    self.config.update(servers=servers[:index] + servers[index + 1:])
+                    self.status = f"Removed {selected.name}"
+                    index = clamp(index, len(servers) - 1)
+            except ERRORS as error:
+                self.status = str(error)
 
     def local_action(self, key):
         panel = self.panel
@@ -329,7 +492,7 @@ class Browser:
         elif key == curses.KEY_F2:
             value = self.prompt("Go to (Ctrl-U clears)", str(panel.location))
             if value:
-                panel.load(Location.parse(value, panel.location))
+                self.connect_panel(Location.parse(value, panel.location))
         elif key == curses.KEY_F5:
             entries = panel.sources()
             destination = self.panels[1 - self.focus].location
@@ -338,18 +501,39 @@ class Browser:
                 for entry in entries
             )
             panel.marked.clear()
-            self.status = f"Queued {len(entries)} item(s). F4 opens the queue." if entries else "Select a file or directory."
+            self.status = f"Queued {len(entries)} item(s). F4 focuses the queue." if entries else "Select a file or directory."
         elif key in (curses.KEY_F3, curses.KEY_F6, curses.KEY_F7):
             self.local_action(key)
         elif key == curses.KEY_F8:
+            preference = "left_hidden" if self.focus == 0 else "right_hidden"
+            self.config.update(**{preference: not panel.hidden})
             panel.hidden = not panel.hidden
             panel.refresh()
         elif key == curses.KEY_F9:
             for item in self.panels:
                 item.refresh()
+            hosts = dict.fromkeys(item.location.host for item in self.panels if item.location.host)
+            self.status = " | ".join(self.remote_status(host, refresh=True) for host in hosts)
         else:
             rows, _ = self.screen.getmaxyx()
-            panel.index = self.navigate(key, panel.index, len(panel.entries), max(1, rows - 7))
+            panel.index = self.navigate(key, panel.index, len(panel.entries), max(1, rows - 7 - self.queue_height(rows)))
+
+    def select_row(self, selection):
+        action, *position = selection
+        if action in ("file", "open", "mark"):
+            side, index = position
+            self.focus = side
+            self.panel.index = index
+            self.queue_focused = False
+            if action == "open":
+                self.panel.enter()
+            elif action == "mark":
+                self.panel.mark(advance=False)
+        else:
+            (self.queue_index,) = position
+            self.queue_focused = True
+            if action == "log":
+                self.queue_key("\n")
 
     def run(self):
         curses.curs_set(0)
@@ -358,12 +542,16 @@ class Browser:
             self.queue.tick()
             self.render()
             try:
-                key = self.screen.get_wch()
+                key = self.read_key()
             except curses.error:
+                continue
+            if key is None:
                 continue
             self.status = ""
             try:
-                if key in (curses.KEY_F10, "q"):
+                if isinstance(key, tuple):
+                    self.select_row(key)
+                elif key in (curses.KEY_F10, "q"):
                     if self.queue.active:
                         self.status = "A transfer is running. Use F4 and C to cancel it before quitting."
                     elif any(job.state == "Pending" for job in self.queue.jobs):
@@ -374,8 +562,18 @@ class Browser:
                 elif key == curses.KEY_F1:
                     self.show_text("Help", HELP)
                 elif key == curses.KEY_F4 or key == "\x1b":
-                    self.queue_view = not self.queue_view if key == curses.KEY_F4 else False
-                elif self.queue_view:
+                    self.queue_focused = not self.queue_focused if key == curses.KEY_F4 else False
+                elif key == "S" or (key == "s" and self.queue_focused):
+                    self.queue.enabled = True
+                    self.status = "Queue started."
+                elif key in ("P", "p"):
+                    self.queue.enabled = False
+                    self.status = "Queue paused. The current transfer can finish."
+                elif key == curses.KEY_F11 or (key == "o" and not self.queue_focused):
+                    self.settings()
+                elif key == curses.KEY_F12 or (key == "s" and not self.queue_focused):
+                    self.servers()
+                elif self.queue_focused:
                     self.queue_key(key)
                 else:
                     self.browser_key(key)
@@ -386,14 +584,20 @@ class Browser:
 HELP = """Tab switches panels. Arrows or j/k move the cursor.
 Enter opens a directory. Left arrow goes up one level.
 Insert or Space marks files and directories.
+Click to select, right-click to mark, double-click to open directories.
+Click the shortcut labels to run their actions.
 F2 opens a path or an SSH endpoint (user@host:/path).
 F3 previews a local file. F5 queues a copy to the other panel.
 F6 renames locally. F7 creates a local directory.
 F8 toggles hidden files. F9 refreshes both panels.
+F11 or O opens theme options. F12 or S opens saved servers.
 
-F4 opens the transfer queue. S starts pending jobs in order.
-P pauses after the current job. C cancels the current job.
-Enter shows transfer output. R retries a failed or cancelled job.
+F4 switches focus between the files and bottom queue pane.
+Shift+S starts the queue. Shift+P pauses after the current transfer.
+With the queue focused, 1–4 set priority (highest first, ties by arrival).
+5 interrupts the active transfer and immediately runs the selected job.
+C cancels the current transfer. Enter shows the selected job's output.
+R retries a failed, cancelled, or interrupted job.
 Delete removes the selected inactive job. Esc returns to the panels.
 F10 or q quits."""
 
@@ -402,16 +606,23 @@ def main():
     parser = argparse.ArgumentParser(description="Browse and queue bbcp transfers in a dual-pane terminal.")
     parser.add_argument("left", nargs="?", default=".", help="left directory or user@host:/path")
     parser.add_argument("right", nargs="?", default=".", help="right directory or user@host:/path")
+    parser.add_argument("--no-mouse", action="store_true", help="disable terminal mouse support")
+    parser.add_argument("--no-remote-install", action="store_true",
+                        help="check for remote bbcp without uploading it")
     parser.add_argument("--bbcp", help="path or command name for the bbcp executable")
     args = parser.parse_args()
     bundled = sorted(path for path in ROOT.glob("vendor/bbcp/bin/*/bbcp") if os.access(path, os.X_OK))
     binary = shutil.which(args.bbcp) if args.bbcp else str(bundled[0]) if bundled else shutil.which("bbcp")
     if not binary:
         parser.error("bbcp executable not found. Run make or provide --bbcp.")
-    queue = TransferQueue(os.path.abspath(binary))
+    config = Config(Path.home() / ".config" / "bbcptui" / "bbcptui.conf")
+    queue = TransferQueue(os.path.abspath(binary), allow_remote_install=not args.no_remote_install)
     try:
         curses.wrapper(
-            lambda screen: Browser(screen, Location.parse(args.left), Location.parse(args.right), queue).run()
+            lambda screen: Browser(
+                screen, Location.parse(args.left), Location.parse(args.right), queue, config,
+                mouse_enabled=not args.no_mouse,
+            ).run()
         )
     except KeyboardInterrupt:
         pass

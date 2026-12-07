@@ -7,11 +7,9 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 
+from .remote import RemoteBBCP, SSH_OPTIONS, bbcp_ssh
+
 HOST = re.compile(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9_][A-Za-z0-9_.-]*")
-SSH_OPTIONS = [
-    "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=5",
-]
-BBCP_SSH = " ".join(["ssh", "-x", "-a", *SSH_OPTIONS, "%4 %I -l %U %H bbcp"])
 
 
 @dataclass(frozen=True)
@@ -83,12 +81,13 @@ class Transfer:
     recursive: bool
     state: str = "Pending"
     output: str = ""
+    priority: int = 1
 
     @property
     def target(self):
         return self.directory.child(posixpath.basename(self.source.path))
 
-    def command(self, binary):
+    def command(self, binary, remote):
         if any(character in str(location)
                for location in (self.source, self.target) for character in "\t\n\r\v\f\x1a"):
             raise ValueError("bbcp paths cannot contain tabs or line breaks")
@@ -109,8 +108,9 @@ class Transfer:
             if os.path.islink(self.source.path) or not is_expected_type(self.source.path):
                 raise OSError(f"Source changed: {self.source}")
         args = [binary, "-v", "-P", "2"]
-        if self.source.host or self.target.host:
-            args.extend(["-S", BBCP_SSH, "-T", BBCP_SSH])
+        for option, host in (("-S", self.source.host), ("-T", self.target.host)):
+            if host:
+                args.extend([option, bbcp_ssh(host, remote.executable(host))])
         if self.source.host and not self.target.host:
             args.append("-z")
         if self.recursive:
@@ -120,14 +120,36 @@ class Transfer:
 
 
 class TransferQueue:
-    def __init__(self, binary):
+    def __init__(self, binary, allow_remote_install=True):
         self.binary = binary
+        self.remote = RemoteBBCP(binary, allow_remote_install)
         self.jobs = []
         self.enabled = False
         self.active = None
         self.process = None
         self.log = None
-        self.cancelled = False
+        self.stop_state = None
+        self.urgent = None
+
+    @property
+    def has_work(self):
+        return self.active is not None or any(job.state == "Pending" for job in self.jobs)
+
+    def set_priority(self, job, priority):
+        if job.state != "Pending":
+            return
+        job.priority = priority
+        if priority == 5:
+            self.urgent = job
+            self.cancel("Interrupted")
+
+    def remove(self, index):
+        job = self.jobs[index]
+        if job is self.active:
+            return
+        if job is self.urgent:
+            self.urgent = None
+        self.jobs.pop(index)
 
     def tick(self):
         if self.active:
@@ -137,14 +159,19 @@ class TransferQueue:
             if finished is None:
                 return
             self.active.state = (
-                "Cancelled" if self.cancelled else "Done" if finished == 0 else "Failed"
+                "Done" if finished == 0 else self.stop_state or "Failed"
             )
             self.log.close()
             self.active = self.process = self.log = None
 
-        if not self.enabled:
-            return
-        job = next((job for job in self.jobs if job.state == "Pending"), None)
+        job = self.urgent
+        self.urgent = None
+        if job is None and self.enabled:
+            job = max(
+                (job for job in self.jobs if job.state == "Pending"),
+                key=lambda job: job.priority,
+                default=None,
+            )
         if job is None:
             self.enabled = False
             return
@@ -152,7 +179,7 @@ class TransferQueue:
         log = tempfile.TemporaryFile()
         try:
             self.process = subprocess.Popen(
-                job.command(self.binary), stdin=subprocess.DEVNULL,
+                job.command(self.binary, self.remote), stdin=subprocess.DEVNULL,
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
             )
         except (OSError, ValueError) as error:
@@ -161,15 +188,15 @@ class TransferQueue:
             return
         self.log, self.active = log, job
         job.state, job.output = "Running", ""
-        self.cancelled = False
+        self.stop_state = None
 
-    def cancel(self):
+    def cancel(self, state="Cancelled"):
         if self.process and self.process.poll() is None:
-            self.cancelled = True
             try:
                 os.killpg(self.process.pid, signal.SIGKILL)
             except ProcessLookupError:
-                pass
+                return
+            self.stop_state = state
 
     def close(self):
         self.cancel()

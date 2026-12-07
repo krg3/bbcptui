@@ -74,7 +74,7 @@ Use a DNS name or an IPv4 address that both endpoints can resolve or reach. Conf
 
 On connection, bbcptui looks for an executable `~/.bbcp` and then for `bbcp` on the remote PATH. It runs the candidate with `-#` and checks the version prefix used by the bundled bbcp. If neither is compatible and `~/.bbcp` is absent, bbcptui can upload the local executable over SFTP to a matching Linux system and CPU architecture. It tests the uploaded binary on the remote machine before installing it at `~/.bbcp`. An existing file or symlink at that path is preserved. Use `--no-remote-install` to check compatibility without uploading.
 
-If a server already has a 14.04 executable at `~/.bbcp`, move it aside or install a compatible 17.12 executable remotely before reconnecting. The app preserves existing remote files. Browsing remains available if the bbcp check or upload fails. Install a compatible bbcp on the remote PATH or at `~/.bbcp` if the local build cannot run there, then press **F9** to check again. The actual transfer still uses bbcp's direct TCP data connection. For uploads and downloads involving a single remote machine, bbcptui selects that remote machine as the listener.
+If a server already has a 14.04 executable at `~/.bbcp`, move it aside or install a compatible 17.12 executable remotely before reconnecting. The app preserves existing remote files. Browsing remains available if the bbcp check or upload fails. Install a compatible bbcp on the remote PATH or at `~/.bbcp` if the local build cannot run there, then press **F9** to check again. The actual transfer still uses bbcp's direct TCP data connection. For uploads and downloads involving a single remote machine, bbcptui uses the configured SSH host as the data listener.
 
 If bbcp reports insufficient space, check free blocks and inodes on the **destination** filesystem with `df -h /destination/path` and `df -i /destination/path`, running them on the receiving host. The bundled build reports the destination path and the block or inode shortage, and handles filesystems that do not report inode counts. A pre-existing remote bbcp executable needs the updated build to report those details when it is the receiver.
 
@@ -82,10 +82,10 @@ Local destination conflicts fail the job. Remote destination conflicts follow bb
 
 ## Linux packages
 
-Both packages install `bbcptui` on PATH and include a private copy of bbcp. The packaging version is 1.1 and the bundled bbcp version is 17.12.00.00.0.
+Both packages install `bbcptui` on PATH and include a private copy of bbcp. The package versions are 1.1+1 on Debian and 1.1-2 on Arch. Both bundle bbcp 17.12.00.00.0.
 
-- **Debian 13 (amd64)**. Install the built package with `sudo apt install ./bbcptui_1.1_amd64.deb`. To rebuild on Debian, install `build-essential debhelper libssl-dev zlib1g-dev libnsl-dev` and run `dpkg-buildpackage -b -us -uc` from this checkout. The build writes the package one directory above the checkout.
-- **Arch Linux (x86_64)**. With `base-devel` available, run `makepkg -s` from this checkout. Install the result with `sudo pacman -U ./bbcptui-1.1-1-x86_64.pkg.tar.zst`.
+- **Debian 13 (amd64)**. Install the built package with `sudo apt install ./bbcptui_1.1+1_amd64.deb`. To rebuild on Debian, install `build-essential debhelper libssl-dev zlib1g-dev libnsl-dev` and run `dpkg-buildpackage -b -us -uc` from this checkout. The build writes the package one directory above the checkout.
+- **Arch Linux (x86_64)**. With `base-devel` available, run `makepkg -s` from this checkout. Install the result with `sudo pacman -U ./bbcptui-1.1-2-x86_64.pkg.tar.zst`.
 
 The binary packages are platform-specific. The bundled source includes a NetLogger notice granting reproduction for non-commercial purposes. The bbcptui checkout does not declare a license for the TUI itself.
 

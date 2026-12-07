@@ -1,7 +1,7 @@
 # Build from a bbcptui source checkout with makepkg.
 pkgname=bbcptui
 pkgver=1.1
-pkgrel=1
+pkgrel=2
 pkgdesc='Dual-pane terminal file browser and transfer queue for bbcp'
 arch=('x86_64')
 url='https://github.com/krg3/bbcptui'

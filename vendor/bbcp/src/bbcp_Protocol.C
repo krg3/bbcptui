@@ -106,7 +106,6 @@ int bbcp_Protocol::Schedule(bbcp_Node *Fnode, bbcp_FileSpec *Ffs,
    int retc;
 
    char *cbhost, *addOpt[2], *hDest;
-   bool fcbh = false, noDNS = (bbcp_Cfg.Options & bbcp_NODNS) != 0;
 
 // Start-up the first node
 //
@@ -136,32 +135,12 @@ int bbcp_Protocol::Schedule(bbcp_Node *Fnode, bbcp_FileSpec *Ffs,
    if ((retc = Lnode->Run(Lfs->username, Lfs->hostname, Lcmd, Ltype)))
       return retc;
 
-// Compute callback hostname and reset callback port
-//
-        if (!Ffs->hostname && !Lfs->hostname)
-           {free(hDest); hDest = 0; cbhost = (char *)"localhost";}
-   else if (Ffs->hostname && !bbcp_NetAddrInfo::isHostName(Ffs->hostname))
-           {free(hDest); hDest = 0; cbhost = Ffs->hostname;}
-   else if (hDest && (noDNS || !(bbcp_Cfg.Options & bbcp_VERBOSE)))
-           {cbhost = hDest; hDest = 0; fcbh = true;}
-   else if (!(Ffs->hostname)) cbhost = bbcp_Cfg.MyAddr;
-   else fcbh = (cbhost = bbcp_Net.FullHostName(Ffs->hostname,(noDNS?1:0))) !=0;
+// Use the SSH endpoint for a named remote listener. Its advertised hostname
+// may be private to a container and unreachable from the connecting node.
+   if (Ffs->hostname) cbhost = Ffs->hostname;
+   else if (!Lfs->hostname) cbhost = (char *)"localhost";
+   else cbhost = hDest ? hDest : bbcp_Cfg.MyAddr;
 
-// If the node send us it's actual host name use it preferentially and notify
-// the user if we switched hosts if we need to do that.
-//
-   if (hDest)
-      {if (cbhost)
-          {if (!noDNS && (bbcp_Cfg.Options & bbcp_VERBOSE)
-           &&  strcmp(cbhost, hDest)) Chk4Redir(cbhost, hDest);
-           if (fcbh) free(cbhost);
-          }
-       cbhost = hDest;
-       fcbh = true;
-      }
-
-// After all of this, verify we really do have a callback host
-//
    if (!cbhost)
       {bbcp_Fmsg("Protocol", "Unable to determine the callback host!");
        Fnode->Stop(0);
@@ -172,7 +151,7 @@ int bbcp_Protocol::Schedule(bbcp_Node *Fnode, bbcp_FileSpec *Ffs,
 // Send the arguments
 //
    retc = SendArgs(Lnode, Lfs, cbhost, bbcp_Cfg.CBport, addOpt[1]);
-   if (fcbh) free(cbhost);
+   free(hDest);
    if (retc) return retc;
 
 // The the final ending
@@ -201,7 +180,7 @@ int bbcp_Protocol::getCBPort(bbcp_Node *Node, char *&hDest)
    int  pnum;
 
 // The remote program should hve started, get the call back port. New versions
-// will also supply their host name which we always use if present.
+// may also supply a host name for listeners without an explicit endpoint.
 //
    if ((wp = Node->GetLine()))
       {if ((wp = Node->GetToken()) && !strcmp(wp, "200")
@@ -1002,32 +981,6 @@ int bbcp_Protocol::AdjustWS(char *wp, char *bp, int Final)
 //
    xWS = (sWS < tWS ? sWS : tWS);
    return xWS;
-}
-  
-/******************************************************************************/
-/*                             C h k 4 R e d i r                              */
-/******************************************************************************/
-
-void bbcp_Protocol::Chk4Redir(const char *oldHost, const char *newHost)
-{
-   bbcp_NetAddr oldAddr;
-   bbcp_NetAddr newAddr;
-   char buff[128];
-   int n;
-
-// Establish addresses and check if they are the same (port doesn't matter)
-//
-   oldAddr.Set(oldHost,0);
-   newAddr.Set(newHost,0);
-   if (oldAddr.Same(&newAddr)) return;
-
-// Get information to blab out
-//
-   buff[0] = '(';
-   n = newAddr.Format(buff, sizeof(buff)-8, bbcp_NetAddrInfo::fmtAddr,
-                                            bbcp_NetAddrInfo::noPort);
-   strcpy(&buff[n+1],").");
-   bbcp_Fmsg("Protocol","Host",oldHost,"redirect connection to",newHost,buff);
 }
   
 /******************************************************************************/

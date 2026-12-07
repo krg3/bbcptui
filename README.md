@@ -18,6 +18,7 @@ Both panes default to the current directory. The left pane is local, and SSH end
 | Tab, Shift+Tab | Cycle forward or backward through the file panes and queue |
 | Arrows, Enter | Navigate and open directories |
 | Ctrl+F | Filter filenames in the focused file pane as you type |
+| Ctrl+T | Toggle the remote directory cache |
 | Insert or Space | Mark or unmark a file or directory |
 | F2 | Go to a directory or open an SSH endpoint on the right |
 | F3 | Preview a local file |
@@ -26,20 +27,26 @@ Both panes default to the current directory. The left pane is local, and SSH end
 | Ctrl+K, Ctrl+L | Toggle the queue pane or live log pane |
 | Shift+S, Shift+P | Start the queue or pause after the active transfer |
 | F6, F7 | Rename a local item or create a local directory |
-| F8, F9 | Toggle hidden files or refresh both panes |
-| F1, F10 | Help or quit |
+| F8 | Permanently delete selected or marked items after confirmation |
+| H, F9 | Toggle hidden files or refresh both panes |
+| ? or F1 | Open the full shortcut reference and SSH examples |
+| F10 or q | Quit |
 | F11 or O | Choose a theme |
 | F12 or S | Open saved servers from the browser |
 
 **Ctrl+F** filters the focused pane by a case-insensitive filename substring. Press **Enter** to keep the filter, **Tab** to keep it and move focus, or **Esc** to clear it. Each pane keeps its filter until you change directories or clear it. While a filter is active, **F5** only queues items shown in the filtered list.
 
+In a file pane, **F8** deletes the selected item or visible marked items after you confirm. This works on local and SSH files, and deletes directories recursively.
+
 The bottom area shows the queue on the left and the live transfer log on the right. The log follows the active job while you browse and the selected job when the queue has focus. **Ctrl+K** toggles the queue and **Ctrl+L** toggles the log. The visible pane fills the bottom area when the other is hidden. The app saves both visibility settings.
+
+For directory transfers, the queue and log show how many files have finished out of the total bbcp indexed. The log also shows bbcp's speed and percent-complete messages for the current file when available.
 
 The queue appears when work is pending or running. After it drains, the log keeps the latest output visible until you hide it with **Ctrl+L**. Double-click the log to open the full captured output. Press **F4** with the queue enabled to review finished jobs and earlier errors. The queue and its output live in memory for the current session.
 
 When jobs are listed and the queue is enabled in the layout, **Tab** moves from the right file pane into the queue. With queue focus, select a pending job and press **1–4** to set its priority. The queue starts higher priorities first and uses arrival order to break ties. New jobs start at priority **1**. Press **5** to interrupt the active transfer and run the selected job immediately, even while the queue is paused. A paused queue stays paused after that job. Interrupted jobs remain listed for manual retry, and partial destination files may need attention before retrying.
 
-Press **C** to cancel the active job and pause the queue, **Enter** to see the selected job's output, **R** to retry a failed, cancelled, or interrupted job, or **Delete** to remove an inactive job. Refresh the file browser with F9 to see newly transferred files.
+Press **C** to cancel the active job and pause the queue, **Enter** to see the selected job's output, **R** to retry a failed, cancelled, or interrupted job. **Delete** and **F8** remove an inactive job from the queue. Refresh the file browser with F9 to see newly transferred files.
 
 ## Mouse controls
 
@@ -52,6 +59,10 @@ Mouse support is enabled when the terminal supports it. Run `./bbcptui --no-mous
 On first launch, bbcptui creates `~/.config/bbcptui/bbcptui.conf` if it is missing. The file stores the selected theme, each file pane's hidden-file setting, queue and log visibility, and saved server profiles. **F11** lets you choose Blue, Dracula, or Solarized. Press **Enter** to apply and save the theme immediately. Terminals with fewer than 256 colors use simplified palettes.
 
 Open **F12** to manage servers. Press **A** to add a display name and an endpoint such as `user@server.example:/data/incoming`, **E** to edit, or **Delete** to remove the selected profile. Press **Enter** to open that endpoint in the right pane. Profiles store the endpoint and display name. SSH handles authentication through your existing configuration.
+
+## Remote directory cache
+
+Press **Ctrl+T** to toggle caching. It is on by default, and bbcptui keeps any saved choice. When enabled, revisiting a remote directory uses its cached listing for up to five minutes. The pane title shows `[cached]` when a listing was reused. The cache holds up to 128 listings in memory for the current session. **F9** always fetches a fresh listing. Remote deletions and uploads invalidate the affected cached listings.
 
 ## SSH transfers
 

@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 
-from .remote import RemoteBBCP, SSH_OPTIONS, bbcp_ssh
+from .remote import RemoteBBCP, SSH_OPTIONS, bbcp_ssh, command_error, ssh_command
 
 HOST = re.compile(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
@@ -33,6 +33,16 @@ class Location:
 
     def __str__(self):
         return f"{self.host}:{self.path}" if self.host else self.path
+
+    def delete_entries(self, names):
+        if not names or any(name in ("", ".", "..") or "/" in name for name in names):
+            raise ValueError("Select entries in the current directory")
+        command = ["rm", "-r", "--", *(self.child(name).path for name in names)]
+        if self.host:
+            command = ssh_command(self.host, shlex.join(command))
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True)
+        if result.returncode:
+            raise OSError(command_error(result))
 
     def list_entries(self):
         if self.host:
@@ -74,6 +84,48 @@ class Entry:
     size: int = 0
 
 
+class DirectoryProgress:
+    # bbcp's percentage messages are for one file. Its verbose output also
+    # reports the indexed total and emits one completion line per copied file.
+    total_line = re.compile(rb"^bbcp: Copying (\d+) files? in ")
+    completion_line = re.compile(rb"^File .+ created; \d+ bytes at .*B/s")
+
+    def __init__(self):
+        self.position = 0
+        self.partial_line = b""
+        self.total = None
+        self.completed = 0
+
+    def update(self, fd, end, finished):
+        # Read each record once, even if many small files finish between polls.
+        while self.position < end:
+            chunk = os.pread(fd, min(65536, end - self.position), self.position)
+            if not chunk:
+                break
+            self.position += len(chunk)
+            lines = (self.partial_line + chunk).split(b"\n")
+            self.partial_line = lines.pop()
+            for line in lines:
+                self.count(line)
+        if finished and self.partial_line:
+            self.count(self.partial_line)
+            self.partial_line = b""
+
+    def count(self, line):
+        match = self.total_line.match(line)
+        if match:
+            self.total = int(match[1])
+        elif self.completion_line.match(line):
+            self.completed += 1
+
+    def summary(self, running):
+        if self.total is not None:
+            return f"Directory progress: {self.completed}/{self.total} files copied"
+        if self.completed:
+            return f"Directory progress: {self.completed} files copied"
+        return "Preparing directory transfer…" if running else ""
+
+
 @dataclass
 class Transfer:
     source: Location
@@ -82,6 +134,7 @@ class Transfer:
     state: str = "Pending"
     output: str = ""
     priority: int = 1
+    progress: str = ""
 
     @property
     def target(self):
@@ -132,6 +185,7 @@ class TransferQueue:
         self.urgent = None
         self.latest_output = None
         self.receiving_binary = None
+        self.directory_progress = None
 
     @property
     def has_work(self):
@@ -155,32 +209,38 @@ class TransferQueue:
 
     def tick(self):
         if self.active:
+            job = self.active
             finished = self.process.poll()
-            end = os.fstat(self.log.fileno()).st_size
-            self.active.output = os.fsdecode(os.pread(self.log.fileno(), 8192, max(0, end - 8192)))
-            if self.active.output.strip():
-                self.latest_output = (self.active, self.active.output)
+            fd = self.log.fileno()
+            end = os.fstat(fd).st_size
+            output = os.fsdecode(os.pread(fd, 8192, max(0, end - 8192)))
+            if self.directory_progress is not None:
+                self.directory_progress.update(fd, end, finished is not None)
+                job.progress = self.directory_progress.summary(running=finished is None)
+
+            if finished is not None:
+                job.state = "Done" if finished == 0 else self.stop_state or "Failed"
+                if job.state == "Failed" and not output.strip():
+                    output = (
+                        f"bbcp exited with status {finished}" if finished > 0
+                        else f"bbcp terminated by signal {-finished}"
+                    )
+                if job.state == "Failed" and "Insufficient space" in output:
+                    output = (
+                        f"{output.rstrip()}\n"
+                        f"Receiving directory: {job.directory}\n"
+                        f"Receiving bbcp: {self.receiving_binary}"
+                    )
+
+            job.output = "\n".join(part for part in (output.rstrip(), job.progress) if part)
+            if not job.output and job.recursive and finished is not None:
+                job.output = job.state
+            if job.output.strip():
+                self.latest_output = (job, job.output)
             if finished is None:
                 return
-            self.active.state = (
-                "Done" if finished == 0 else self.stop_state or "Failed"
-            )
-            if self.active.state == "Failed" and not self.active.output.strip():
-                self.active.output = (
-                    f"bbcp exited with status {finished}" if finished > 0
-                    else f"bbcp terminated by signal {-finished}"
-                )
-                self.latest_output = (self.active, self.active.output)
-            if self.active.state == "Failed" and "Insufficient space" in self.active.output:
-                directory = self.active.directory
-                self.active.output = (
-                    f"{self.active.output.rstrip()}\n"
-                    f"Receiving directory: {directory}\n"
-                    f"Receiving bbcp: {self.receiving_binary}"
-                )
-                self.latest_output = (self.active, self.active.output)
             self.log.close()
-            self.active = self.process = self.log = None
+            self.active = self.process = self.log = self.directory_progress = None
 
         job = self.urgent
         self.urgent = None
@@ -209,7 +269,8 @@ class TransferQueue:
             return
         self.log, self.active = log, job
         self.receiving_binary = receiver
-        job.state, job.output = "Running", ""
+        self.directory_progress = DirectoryProgress() if job.recursive else None
+        job.state, job.output, job.progress = "Running", "", ""
         self.stop_state = None
 
     def cancel(self, state="Cancelled"):

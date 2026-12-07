@@ -5,10 +5,12 @@ import shutil
 import stat
 import textwrap
 import unicodedata
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from subprocess import SubprocessError
 
+from .directory_cache import DirectoryCache
 from .mouse import Mouse
 from .preferences import THEMES, Config, Server
 from .themes import init_palette
@@ -19,6 +21,7 @@ ERRORS = (OSError, ValueError, SubprocessError)
 UP = (curses.KEY_UP, "k")
 DOWN = (curses.KEY_DOWN, "j")
 ENTER = ("\n", "\r", curses.KEY_ENTER)
+HELP_KEYS = ("?", curses.KEY_F1)
 
 
 def screen_text(value, width):
@@ -36,6 +39,15 @@ def screen_text(value, width):
     return "".join(result)
 
 
+def format_size(size: int) -> str:
+    if size < 1024:
+        return f"{size} B"
+    for exponent, unit in enumerate(("KiB", "MiB", "GiB", "TiB", "PiB", "EiB"), 1):
+        if size < 1024 ** (exponent + 1):
+            break
+    return f"{size / 1024 ** exponent:.1f} {unit}"
+
+
 def clamp(index, length):
     return max(0, min(index, length - 1))
 
@@ -50,13 +62,19 @@ class Panel:
     hidden: bool = False
     query: str = ""
     directory_entries: list[Entry] = field(default_factory=list)
+    listing_cache: DirectoryCache | None = None
+    cached_listing: bool = False
 
     @property
     def selected(self):
         return self.entries[self.index] if self.entries else None
 
-    def load(self, location, preferred=None):
-        entries = location.list_entries()
+    def load(self, location, preferred=None, refresh=False):
+        if self.listing_cache is None:
+            entries, cached = location.list_entries(), False
+        else:
+            entries, cached = self.listing_cache.list_entries(location, refresh=refresh)
+        self.cached_listing = cached
         visible = [entry for entry in entries if self.hidden or not entry.name.startswith(".")]
         visible.sort(key=lambda entry: (entry.kind != "d", entry.name.casefold(), entry.name))
         if location.path != "/":
@@ -89,8 +107,8 @@ class Panel:
         self.offset = 0
         self.apply_filter(preferred)
 
-    def refresh(self):
-        self.load(self.location, self.selected.name if self.selected else None)
+    def refresh(self, force=False):
+        self.load(self.location, self.selected.name if self.selected else None, refresh=force)
 
     def enter(self):
         entry = self.selected
@@ -105,12 +123,15 @@ class Panel:
             if advance:
                 self.index = clamp(self.index + 1, len(self.entries))
 
-    def sources(self):
+    def selected_items(self):
         marked = [entry for entry in self.entries if entry.name in self.marked]
         if marked:
             return marked
         entry = self.selected
-        return [entry] if entry and entry.name != ".." and entry.kind in ("f", "d") else []
+        return [entry] if entry and entry.name != ".." else []
+
+    def sources(self):
+        return [entry for entry in self.selected_items() if entry.kind in ("f", "d")]
 
 
 class Browser:
@@ -120,9 +141,10 @@ class Browser:
         if mouse_enabled:
             self.mouse.enable()
         self.config = config
+        self.remote_listings = DirectoryCache(config.preferences.remote_cache)
         self.panels = [
             Panel(left, hidden=config.preferences.left_hidden),
-            Panel(right, hidden=config.preferences.right_hidden),
+            Panel(right, hidden=config.preferences.right_hidden, listing_cache=self.remote_listings),
         ]
         self.queue = queue
         self.focus = 0
@@ -194,7 +216,8 @@ class Browser:
     def draw_panel(self, side, x, width, height):
         panel = self.panels[side]
         active = not self.queue_focused and self.focus == side
-        self.frame(1, x, height, width, panel.location, active)
+        title = f"[cached] {panel.location}" if panel.cached_listing else panel.location
+        self.frame(1, x, height, width, title, active)
         self.draw(2, x + 2, "Name", "marked")
         self.draw(2, x + width - 11, "     Size", "marked")
         visible_rows = height - 4
@@ -206,7 +229,7 @@ class Browser:
             self.draw(row, x + 1, " " * (width - 2), style)
             prefix = "*" if marked else {"d": "/", "l": "@"}.get(entry.kind, " ")
             self.draw(row, x + 1, f"{prefix} {entry.name}", style, width - 13)
-            size = str(entry.size) if entry.kind == "f" else {"d": "<DIR>", "l": "<LINK>"}.get(entry.kind, "")
+            size = format_size(entry.size) if entry.kind == "f" else {"d": "<DIR>", "l": "<LINK>"}.get(entry.kind, "")
             self.draw(row, x + width - 11, f"{size:>10}", style, 10)
             index = panel.offset + row - 3
             self.mouse.bind(row, x + 1, width - 2, ("file", side, index),
@@ -293,6 +316,8 @@ class Browser:
             self.mouse.bind(row, 1, width - 2, ("job", index_for_row), ("log", index_for_row))
         if not jobs:
             self.draw(top + 2, 2, "F5 queues a copy.", width=width - 4)
+        elif self.queue.active and self.queue.active.progress:
+            self.draw(top + height - 1, 2, self.queue.active.progress, "marked", width - 4)
 
     def draw_log(self, top, x, width, height):
         source, output = self.displayed_log()
@@ -322,6 +347,33 @@ class Browser:
         if preference == "queue_visible" and not visible:
             self.queue_focused = False
 
+    def draw_shortcuts(self, row, width):
+        if self.queue_focused:
+            compact = width < 84
+            self.draw(row, 0, "Pri" if compact else "Priority", "bar")
+            labels = (
+                ("↵ Log", "R Re", "C ×", "Del Rm", "F4 File", "F11 Opt", "F12 Srv")
+                if compact else
+                ("Enter Log", "R Retry", "C Cancel", "Del Remove", "F4 Files", "F11 Options", "F12 Servers")
+            )
+            actions = ("\n", "r", "c", curses.KEY_DC, curses.KEY_F4, curses.KEY_F11, curses.KEY_F12)
+            priorities = tuple((digit, digit) for digit in "12345")
+            self.buttons(row, 4 if compact else 9, priorities + tuple(zip(labels, actions)))
+            return
+
+        if width >= 94:
+            labels = ("Help", "Go to", "View", "Queue", "Copy", "Rename", "Mkdir",
+                      "Delete", "Refresh", "Quit", "Options", "Servers")
+        elif width >= 80:
+            labels = ("Help", "Go", "View", "Queue", "Copy", "Ren", "Dir",
+                      "Del", "Rfr", "Quit", "Options", "Servers")
+        else:
+            labels = ("?", "Go", "Vw", "Q", "Cp", "Rn", "Md", "Del", "Rf", "X", "Opt", "Srv")
+        self.buttons(row, 0, (
+            (f"{number if number < 11 else f'F{number}'} {label}", getattr(curses, f"KEY_F{number}"))
+            for number, label in enumerate(labels, 1)
+        ))
+
     def render(self):
         self.mouse.clear()
         self.screen.erase()
@@ -332,7 +384,6 @@ class Browser:
             return
         self.draw(0, 0, " " * columns, "bar")
         self.draw(0, 1, "bbcp", "bar")
-        self.buttons(0, 7, (("F11 Options", curses.KEY_F11), ("F12 Servers", curses.KEY_F12)), gap=2)
         pending = sum(job.state == "Pending" for job in self.queue.jobs)
         if self.queue.active:
             activity = "Running" if self.queue.enabled or self.queue.active.priority == 5 else "Finishing"
@@ -354,31 +405,19 @@ class Browser:
             if log_visible:
                 log_x = queue_width if queue_visible else 0
                 self.draw_log(1 + panel_height, log_x, columns - log_x, bottom_height)
-        if self.queue_focused:
-            self.draw(rows - 1, 0, "Priority", "bar")
-            shortcuts = tuple((digit, digit) for digit in "12345") + (
-                ("Enter Log", "\n"), ("R Retry", "r"), ("C Cancel", "c"),
-                ("Del Remove", curses.KEY_DC), ("F4 Files", curses.KEY_F4),
-            )
-            self.buttons(rows - 1, 9, shortcuts)
-        else:
-            labels = ("Help", "Go to", "View", "Queue", "Copy", "Rename", "Mkdir",
-                      "Hidden", "Refresh", "Quit")
-            self.buttons(rows - 1, 0, (
-                (f"{number} {label}", getattr(curses, f"KEY_F{number}"))
-                for number, label in enumerate(labels, 1)
-            ))
+        self.draw_shortcuts(rows - 1, columns)
         self.draw(rows - 2, 1, self.status)
         if not self.status:
             if not self.queue_focused:
-                self.buttons(rows - 2, 1, (("^F Filter", "\x06"),))
+                self.buttons(rows - 2, 1, (("^F Filter", "\x06"), ("H Hidden", "H"),
+                                           ("^T Cache", "\x14")), gap=2)
             self.buttons(rows - 2, columns - 16, (("^K Queue", "\x0b"), ("^L Log", "\x0c")), gap=2)
         self.screen.refresh()
 
     def prompt(self, label, initial="", on_change=None):
         value = initial
         while True:
-            self.queue.tick()
+            self.tick_transfers()
             if on_change is not None:
                 self.render()
             self.mouse.clear()
@@ -409,20 +448,33 @@ class Browser:
             if on_change is not None:
                 on_change(value)
 
-    def show_text(self, title, content):
-        lines = content.splitlines() or [""]
+    def show_help(self):
+        self.show_text("Help", HELP, wrap=True)
+
+    def show_text(self, title, content, wrap=False):
+        source_lines = content.splitlines() or [""]
+        lines = source_lines
+        layout_width = 0
         index = 0
         while True:
-            self.queue.tick()
+            self.tick_transfers()
             self.mouse.clear()
             self.screen.erase()
             rows, columns = self.screen.getmaxyx()
+            page = max(1, rows - 3)
             if rows >= 5 and columns >= 8:
+                width = columns - 4
+                if wrap and width != layout_width:
+                    lines = [part for line in source_lines
+                             for part in (textwrap.wrap(line, width, subsequent_indent="  ") or [""])]
+                    layout_width = width
+                index = min(index, max(0, len(lines) - page))
                 self.frame(0, 0, rows - 1, columns, title)
-                for row, line in enumerate(lines[index:index + rows - 3], 1):
+                for row, line in enumerate(lines[index:index + page], 1):
                     self.draw(row, 2, line, width=columns - 4)
                 self.buttons(rows - 1, 0, (
                     ("Esc Close", "\x1b"), ("↑ Up", curses.KEY_UP), ("↓ Down", curses.KEY_DOWN),
+                    ("PgUp Page up", curses.KEY_PPAGE), ("PgDn Page down", curses.KEY_NPAGE),
                 ))
             self.screen.refresh()
             try:
@@ -431,7 +483,7 @@ class Browser:
                 continue
             if key in ("\x1b", "q", curses.KEY_F10) or key in ENTER:
                 return
-            index = self.navigate(key, index, len(lines), max(1, rows - 3))
+            index = self.navigate(key, index, max(1, len(lines) - page + 1), page)
 
     @staticmethod
     def navigate(key, index, length, page):
@@ -460,8 +512,8 @@ class Browser:
         elif job and key in ENTER:
             self.show_text(str(job.source), job.output or job.state)
         elif job and key == "r" and job.state in ("Failed", "Cancelled", "Interrupted"):
-            job.state, job.output = "Pending", ""
-        elif job and key in (curses.KEY_DC, "\x7f"):
+            job.state, job.output, job.progress = "Pending", "", ""
+        elif job and key in (curses.KEY_DC, curses.KEY_F8, "\x7f"):
             if job is self.queue.active:
                 self.status = "Cancel the active transfer before removing it."
             else:
@@ -472,7 +524,7 @@ class Browser:
         self.queue_index = self.navigate(key, self.queue_index, len(self.queue.jobs), page)
 
     def menu(self, title, items, index, buttons, empty=""):
-        self.queue.tick()
+        self.tick_transfers()
         self.mouse.clear()
         self.screen.erase()
         rows, columns = self.screen.getmaxyx()
@@ -497,6 +549,9 @@ class Browser:
             key = self.read_key()
         except curses.error:
             key = None
+        if key in HELP_KEYS:
+            self.show_help()
+            return None, index
         if isinstance(key, tuple):
             index, key = key
         return key, self.navigate(key, index, len(items), page)
@@ -604,6 +659,32 @@ class Browser:
             os.mkdir(target)
         panel.load(panel.location, name)
 
+    def delete_selected(self):
+        panel = self.panel
+        entries = panel.selected_items()
+        if not entries:
+            self.status = "Select an item to delete."
+            return
+
+        subject = f"{len(entries)} items"
+        if len(entries) == 1:
+            subject = f"“{screen_text(entries[0].name, 20)}”"
+        answer = self.prompt(f"Permanently delete {subject}? [y/N]")
+        if not answer or answer.strip().casefold() != "y":
+            return
+
+        self.remote_listings.invalidate(panel.location)
+        for entry in entries:
+            self.remote_listings.invalidate(panel.location.child(entry.name), recursive=True)
+        try:
+            panel.location.delete_entries([entry.name for entry in entries])
+        except ERRORS:
+            with suppress(*ERRORS):
+                panel.refresh()
+            raise
+        panel.refresh()
+        self.status = f"Deleted {len(entries)} item{'s' if len(entries) != 1 else ''}."
+
     def browser_key(self, key):
         panel = self.panel
         if key == "\x06":
@@ -632,15 +713,12 @@ class Browser:
         elif key in (curses.KEY_F3, curses.KEY_F6, curses.KEY_F7):
             self.local_action(key)
         elif key == curses.KEY_F8:
+            self.delete_selected()
+        elif key in ("h", "H"):
             preference = "left_hidden" if self.focus == 0 else "right_hidden"
             self.config.update(**{preference: not panel.hidden})
             panel.hidden = not panel.hidden
             panel.refresh()
-        elif key == curses.KEY_F9:
-            for item in self.panels:
-                item.refresh()
-            hosts = dict.fromkeys(item.location.host for item in self.panels if item.location.host)
-            self.status = " | ".join(self.remote_status(host, refresh=True) for host in hosts)
         else:
             rows, _ = self.screen.getmaxyx()
             panel.index = self.navigate(key, panel.index, len(panel.entries), max(1, rows - 7 - self.transfer_area_height(rows)))
@@ -665,11 +743,38 @@ class Browser:
             if action == "log":
                 self.queue_key("\n")
 
+    def tick_transfers(self):
+        previous = self.queue.active
+        self.queue.tick()
+        current = self.queue.active
+        if previous is current or not self.remote_listings.enabled:
+            return
+        for job in (previous, current):
+            if job and job.directory.host:
+                self.remote_listings.invalidate(job.directory)
+                if job.recursive:
+                    self.remote_listings.invalidate(job.target, recursive=True)
+
+    def refresh_panels(self):
+        for panel in self.panels:
+            panel.refresh(force=True)
+        hosts = dict.fromkeys(panel.location.host for panel in self.panels if panel.location.host)
+        self.status = " | ".join(self.remote_status(host, refresh=True) for host in hosts)
+
+    def toggle_remote_cache(self):
+        enabled = not self.remote_listings.enabled
+        self.config.update(remote_cache=enabled)
+        self.remote_listings.set_enabled(enabled)
+        self.status = f"Remote directory cache {'on' if enabled else 'off'}."
+        right = self.panels[1]
+        if right.location.host and (enabled or right.cached_listing):
+            right.refresh(force=True)
+
     def run(self):
         curses.curs_set(0)
         self.screen.timeout(150)
         while True:
-            self.queue.tick()
+            self.tick_transfers()
             self.render()
             try:
                 key = self.read_key()
@@ -691,8 +796,12 @@ class Browser:
                         return
                 elif key in ("\t", curses.KEY_BTAB):
                     self.cycle_focus(backwards=key == curses.KEY_BTAB)
-                elif key == curses.KEY_F1:
-                    self.show_text("Help", HELP)
+                elif key in HELP_KEYS:
+                    self.show_help()
+                elif key == curses.KEY_F9:
+                    self.refresh_panels()
+                elif key == "\x14":
+                    self.toggle_remote_cache()
                 elif key == "\x0b":
                     self.toggle_transfer_pane("queue_visible")
                 elif key == "\x0c":
@@ -726,32 +835,74 @@ class Browser:
                 self.status = str(error)
 
 
-HELP = """Tab cycles through the left pane, right pane, and queue.
-Shift+Tab cycles backwards. Arrows or j/k move the cursor.
-Enter opens a directory. Left arrow goes up one level.
-Insert or Space marks files and directories.
-Ctrl+F filters filenames in the focused file pane as you type.
-Enter keeps the filter. Tab keeps it and moves focus. Esc clears it.
-Changing directories also clears the filter.
-Click to select, right-click to mark, double-click to open directories.
-Click the shortcut labels to run their actions.
-F2 opens a path. SSH endpoints (user@host:/path) open on the right.
-F3 previews a local file. F5 queues a copy to the other panel.
-F6 renames locally. F7 creates a local directory.
-F8 toggles hidden files. F9 refreshes both panels.
-F11 or O opens theme options. F12 or S opens saved servers on the right.
+HELP = """GETTING STARTED
 
-F4 switches focus between the files and the queue.
-Ctrl+K toggles the queue pane. Ctrl+L toggles the live log pane.
-The log follows the active or selected job and keeps the latest output after
-the queue drains. Double-click the log to see the full captured output.
-Shift+S starts the queue. Shift+P pauses after the current transfer.
-With the queue focused, 1–4 set priority (highest first, ties by arrival).
-5 interrupts the active transfer and immediately runs the selected job.
-C cancels the current transfer. Enter shows the selected job's output.
-R retries a failed, cancelled, or interrupted job.
-Delete removes the selected inactive job. Esc returns to the panels.
-F10 or q quits."""
+Use F2 or the F12 server browser to open user@host:/absolute/path.
+Example  kyle@storage.example:/data/incoming
+From the shell  ./bbcptui ~/source user@host:/data/incoming
+SSH connections always open in the right pane. Set up SSH authentication and known hosts first. The remote host needs GNU find for browsing. The app checks for bbcp and can install a compatible copy over SFTP. Transfers use bbcp's direct data connection.
+
+Mark files with Space, press F5 to queue them to the opposite pane, then press Shift+S to start. If a transfer fails, the log stays visible. Use F4 and Enter to review an earlier job.
+
+FUNCTION KEYS
+
+F1 or ?     Open this help screen
+F2          Open a local path or an SSH endpoint
+F3          Preview the selected local file
+F4          Switch focus between the file panes and the queue
+F5          Queue the selected or visible marked items
+F6          Rename the selected local item
+F7          Create a local directory
+F8          Delete selected or visible marked items after confirmation
+F9          Fetch fresh listings and recheck remote bbcp
+F10 or q    Quit from the main screen
+F11 or o    Open theme options
+F12 or s    Open saved servers and connect in the right pane
+
+FILE PANES AND NAVIGATION
+
+Tab / Shift+Tab     Cycle forward or backward through the panes and queue
+Up / Down or k / j  Move the selection or scroll a viewer
+PgUp / PgDn         Move a page
+Home / End          Jump to the first or last item or page
+Enter / Right       Open a directory
+Left / Backspace    Go to the parent directory
+Insert / Space      Mark or unmark an item
+H                   Toggle hidden files in the focused pane
+Ctrl+F              Filter filenames as you type
+Ctrl+T              Toggle the remote directory cache
+Esc                 Clear the focused pane's filter, or leave the queue
+Ctrl+U / Backspace  Clear a text field or erase its last character
+
+Filtering uses a case-insensitive filename substring. Enter keeps the filter, Tab keeps it and moves focus, and changing directories clears it. F5 and F8 act on visible marked items or the selected item.
+
+Remote listings are cached in memory for up to five minutes when enabled. The right pane shows [cached] when reusing a listing. Use F9 to fetch a fresh listing.
+
+QUEUE AND LIVE LOG
+
+Shift+S / Shift+P   Start the queue / pause after the current transfer
+s                   Also starts transfers when the queue has focus
+1–4                 Set a pending job's priority, highest first
+5                   Interrupt the active transfer and run the selected job immediately
+C                   Cancel the active transfer and pause the queue
+R                   Retry the selected failed, cancelled, or interrupted job
+Enter               Open the selected job's captured output
+Delete / F8         Remove the selected inactive job from the queue
+Ctrl+K / Ctrl+L     Toggle the queue pane / live log pane
+
+Jobs with the same priority run in arrival order. A priority-5 job can run while the queue is paused. An interrupted transfer may leave a partial destination file.
+
+SERVERS AND THEMES
+
+Servers             A adds, E edits, Delete removes, Enter connects
+Theme options       Enter applies the selected theme
+Esc                 Return to the main screen
+
+MOUSE AND VIEWERS
+
+Click to select a row or use a shortcut label. Right-click a file to mark it. Double-click a directory to open it or a queue job or log to view its output.
+Use the arrows or page keys to scroll this help screen, previews, and transfer logs. Esc, Enter, q, or F10 closes the viewer.
+"""
 
 
 def main():

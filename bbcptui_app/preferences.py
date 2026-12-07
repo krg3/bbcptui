@@ -33,6 +33,7 @@ class Preferences:
     servers: tuple[Server, ...] = ()
     queue_visible: bool = True
     log_visible: bool = True
+    remote_cache: bool = True
 
 
 class Config:
@@ -70,6 +71,7 @@ class Config:
                 servers,
                 queue_visible=parser.getboolean("preferences", "queue_visible", fallback=True),
                 log_visible=parser.getboolean("preferences", "log_visible", fallback=True),
+                remote_cache=parser.getboolean("preferences", "remote_cache", fallback=Preferences.remote_cache),
             )
         except (KeyError, ValueError, configparser.Error) as error:
             self.load_error(error)
@@ -89,6 +91,7 @@ class Config:
             "right_hidden": str(preferences.right_hidden).lower(),
             "queue_visible": str(preferences.queue_visible).lower(),
             "log_visible": str(preferences.log_visible).lower(),
+            "remote_cache": str(preferences.remote_cache).lower(),
         }
         for index, server in enumerate(preferences.servers, 1):
             parser[f"server {index}"] = {"name": server.name, "endpoint": server.endpoint}

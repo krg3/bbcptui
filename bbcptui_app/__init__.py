@@ -48,6 +48,8 @@ class Panel:
     index: int = 0
     offset: int = 0
     hidden: bool = False
+    query: str = ""
+    directory_entries: list[Entry] = field(default_factory=list)
 
     @property
     def selected(self):
@@ -61,14 +63,31 @@ class Panel:
             visible.insert(0, Entry("..", "d"))
         if self.location != location:
             self.marked.clear()
+            self.query = ""
             self.index = self.offset = 0
         self.location = location
-        self.entries = visible
+        self.directory_entries = visible
         self.marked.intersection_update(entry.name for entry in visible)
+        self.apply_filter(preferred, self.index)
+
+    def apply_filter(self, preferred, fallback=0):
+        query = self.query.casefold()
+        self.entries = [
+            entry for entry in self.directory_entries
+            if not query or (entry.name != ".." and query in entry.name.casefold())
+        ]
         self.index = next(
-            (i for i, entry in enumerate(visible) if entry.name == preferred),
-            clamp(self.index, len(visible)),
+            (i for i, entry in enumerate(self.entries) if entry.name == preferred),
+            clamp(fallback, len(self.entries)),
         )
+
+    def filter_by(self, query):
+        if query == self.query:
+            return
+        preferred = self.selected.name if self.selected else None
+        self.query = query
+        self.offset = 0
+        self.apply_filter(preferred)
 
     def refresh(self):
         self.load(self.location, self.selected.name if self.selected else None)
@@ -87,8 +106,9 @@ class Panel:
                 self.index = clamp(self.index + 1, len(self.entries))
 
     def sources(self):
-        if self.marked:
-            return [entry for entry in self.entries if entry.name in self.marked]
+        marked = [entry for entry in self.entries if entry.name in self.marked]
+        if marked:
+            return marked
         entry = self.selected
         return [entry] if entry and entry.name != ".." and entry.kind in ("f", "d") else []
 
@@ -191,8 +211,16 @@ class Browser:
             index = panel.offset + row - 3
             self.mouse.bind(row, x + 1, width - 2, ("file", side, index),
                             ("open", side, index), ("mark", side, index))
-        if panel.marked:
-            self.draw(height - 1, x + 2, f"{len(panel.marked)} marked", "marked", width - 4)
+        if panel.query and not panel.entries:
+            self.draw(3, x + 2, "No matches", "marked", width - 4)
+        visible_marks = sum(entry.name in panel.marked for entry in panel.entries) if panel.marked else 0
+        details = []
+        if panel.query:
+            details.append(f"Filter {panel.query}")
+        if visible_marks:
+            details.append(f"{visible_marks} marked")
+        if details:
+            self.draw(height - 1, x + 2, " · ".join(details), "marked", width - 4)
 
     def transfer_panes(self):
         preferences = self.config.preferences
@@ -225,6 +253,19 @@ class Browser:
             job, _ = self.queue.latest_output
         return next((i for i, candidate in enumerate(self.queue.jobs) if candidate is job),
                     self.queue_index)
+
+    def cycle_focus(self, backwards=False):
+        queue_available = self.config.preferences.queue_visible and (
+            bool(self.queue.jobs) or self.queue_focused
+        )
+        panes = (0, 1, 2) if queue_available else (0, 1)
+        current = 2 if self.queue_focused else self.focus
+        target = panes[(panes.index(current) + (-1 if backwards else 1)) % len(panes)]
+        if target == 2:
+            self.queue_index = self.displayed_job_index()
+        else:
+            self.focus = target
+        self.queue_focused = target == 2
 
     def transfer_buttons(self, row, width):
         labels = ("Shift+S Start", "Shift+P Pause") if width >= 38 else ("⇧S Start", "⇧P Pause")
@@ -329,13 +370,17 @@ class Browser:
             ))
         self.draw(rows - 2, 1, self.status)
         if not self.status:
+            if not self.queue_focused:
+                self.buttons(rows - 2, 1, (("^F Filter", "\x06"),))
             self.buttons(rows - 2, columns - 16, (("^K Queue", "\x0b"), ("^L Log", "\x0c")), gap=2)
         self.screen.refresh()
 
-    def prompt(self, label, initial=""):
+    def prompt(self, label, initial="", on_change=None):
         value = initial
         while True:
             self.queue.tick()
+            if on_change is not None:
+                self.render()
             self.mouse.clear()
             rows, columns = self.screen.getmaxyx()
             self.draw(rows - 2, 0, " " * columns, "bar")
@@ -350,6 +395,9 @@ class Browser:
                 continue
             if key in ENTER:
                 return value
+            if on_change is not None and key in ("\t", curses.KEY_BTAB):
+                self.cycle_focus(backwards=key == curses.KEY_BTAB)
+                return value
             if key == "\x1b":
                 return None
             if key in (curses.KEY_BACKSPACE, "\b", "\x7f"):
@@ -358,6 +406,8 @@ class Browser:
                 value = ""
             elif isinstance(key, str) and key.isprintable():
                 value += key
+            if on_change is not None:
+                on_change(value)
 
     def show_text(self, title, content):
         lines = content.splitlines() or [""]
@@ -401,15 +451,22 @@ class Browser:
             self.queue.enabled = False
             self.queue.cancel()
             self.status = "Current transfer cancelled. Queue paused."
-        elif job and key in ("1", "2", "3", "4", "5") and job.state == "Pending":
-            self.queue.set_priority(job, int(key))
-            self.status = "Priority 5 will run immediately." if key == "5" else f"Priority set to {key}."
+        elif job and key in ("1", "2", "3", "4", "5"):
+            if job.state == "Pending":
+                self.queue.set_priority(job, int(key))
+                self.status = "Priority 5 will run immediately." if key == "5" else f"Priority set to {key}."
+            else:
+                self.status = "Priority can only be changed for pending jobs."
         elif job and key in ENTER:
             self.show_text(str(job.source), job.output or job.state)
         elif job and key == "r" and job.state in ("Failed", "Cancelled", "Interrupted"):
             job.state, job.output = "Pending", ""
         elif job and key in (curses.KEY_DC, "\x7f"):
-            self.queue.remove(self.queue_index)
+            if job is self.queue.active:
+                self.status = "Cancel the active transfer before removing it."
+            else:
+                self.queue.remove(self.queue_index)
+                self.status = f"Removed {Path(job.source.path).name} from the queue."
         rows, _ = self.screen.getmaxyx()
         page = max(1, self.transfer_area_height(rows) - 3)
         self.queue_index = self.navigate(key, self.queue_index, len(self.queue.jobs), page)
@@ -549,8 +606,10 @@ class Browser:
 
     def browser_key(self, key):
         panel = self.panel
-        if key == "\t":
-            self.focus = 1 - self.focus
+        if key == "\x06":
+            value = self.prompt("Filter filenames", panel.query, on_change=panel.filter_by)
+            if value is None:
+                panel.filter_by("")
         elif key in ENTER or key == curses.KEY_RIGHT:
             panel.enter()
         elif key in (curses.KEY_LEFT, curses.KEY_BACKSPACE, "\x7f"):
@@ -568,7 +627,7 @@ class Browser:
                 Transfer(panel.location.child(entry.name), destination, entry.kind == "d")
                 for entry in entries
             )
-            panel.marked.clear()
+            panel.marked.difference_update(entry.name for entry in entries)
             self.status = f"Queued {len(entries)} item(s). F4 focuses the queue." if entries else "Select a file or directory."
         elif key in (curses.KEY_F3, curses.KEY_F6, curses.KEY_F7):
             self.local_action(key)
@@ -630,6 +689,8 @@ class Browser:
                             return
                     else:
                         return
+                elif key in ("\t", curses.KEY_BTAB):
+                    self.cycle_focus(backwards=key == curses.KEY_BTAB)
                 elif key == curses.KEY_F1:
                     self.show_text("Help", HELP)
                 elif key == "\x0b":
@@ -643,7 +704,10 @@ class Browser:
                     else:
                         self.status = "Ctrl+K shows the queue pane."
                 elif key == "\x1b":
-                    self.queue_focused = False
+                    if self.queue_focused:
+                        self.queue_focused = False
+                    else:
+                        self.panel.filter_by("")
                 elif key == "S" or (key == "s" and self.queue_focused):
                     self.queue.enabled = True
                     self.status = "Queue started."
@@ -662,9 +726,13 @@ class Browser:
                 self.status = str(error)
 
 
-HELP = """Tab switches panels. Arrows or j/k move the cursor.
+HELP = """Tab cycles through the left pane, right pane, and queue.
+Shift+Tab cycles backwards. Arrows or j/k move the cursor.
 Enter opens a directory. Left arrow goes up one level.
 Insert or Space marks files and directories.
+Ctrl+F filters filenames in the focused file pane as you type.
+Enter keeps the filter. Tab keeps it and moves focus. Esc clears it.
+Changing directories also clears the filter.
 Click to select, right-click to mark, double-click to open directories.
 Click the shortcut labels to run their actions.
 F2 opens a path. SSH endpoints (user@host:/path) open on the right.

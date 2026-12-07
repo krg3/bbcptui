@@ -32,6 +32,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include <utime.h>
@@ -47,6 +48,7 @@
 #include "bbcp_Pthread.h"
 #include "bbcp_System.h"
 #include "bbcp_Debug.h"
+#include "bbcp_Emsg.h"
 
 #if defined(MACOS) || defined (AIX)
 #define S_IAMB      0x1FF
@@ -96,23 +98,38 @@ int bbcp_FS_Unix::Applicable(const char *path)
 int bbcp_FS_Unix::Enough(long long bytes, int numfiles)
 {
 #ifndef FREEBSD
-    struct statvfs buf;
-    long long free_space;
+   struct statvfs buf;
+   char detail[160];
 
-// Perform a stat call on the filesystem
-//
-   if (statvfs(fs_path, &buf)) return 0;
+   if (statvfs(fs_path, &buf))
+      {bbcp_Emsg("Enough", errno, "checking space at destination", fs_path);
+       return 0;
+      }
 
-// Calculate free space
-//
-   free_space = (long long)buf.f_bsize * (long long)buf.f_bavail;
+// statvfs reports block counts in fragment-size units. Compare counts to
+// avoid overflowing when multiplying capacity by block size.
+   const unsigned long long unit = buf.f_frsize ? buf.f_frsize : buf.f_bsize;
+   if (!unit || bytes < 0)
+      {bbcp_Fmsg("Enough", "Invalid block size or transfer size at destination", fs_path);
+       return 0;
+      }
+   const unsigned long long required = bytes / unit + (bytes % unit != 0);
+   if (required > buf.f_bavail)
+      {snprintf(detail, sizeof(detail), "needs %llu blocks, %llu available (%llu bytes per block)",
+                required, (unsigned long long)buf.f_bavail, unit);
+       bbcp_Fmsg("Enough", "Destination", fs_path, detail);
+       return 0;
+      }
 
-// Indicate whether there is enough space here
-//
-#ifdef LINUX
-   if (!(buf.f_files | buf.f_ffree | buf.f_favail)) numfiles = 0;
-#endif
-   return (free_space > bytes) && buf.f_favail > numfiles;
+// Some filesystems report no inode counters. Filesystems with inode counters
+// still need at least one available inode for each incoming file.
+   if ((buf.f_files || buf.f_ffree || buf.f_favail) && buf.f_favail < (unsigned int)numfiles)
+      {snprintf(detail, sizeof(detail), "needs %d file slots, %llu available",
+                numfiles, (unsigned long long)buf.f_favail);
+       bbcp_Fmsg("Enough", "Destination", fs_path, detail);
+       return 0;
+      }
+   return 1;
 #else
    return 1;
 #endif

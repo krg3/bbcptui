@@ -15,8 +15,9 @@ Both panes default to the current directory. The left pane is local, and SSH end
 
 | Key | Action |
 | --- | --- |
-| Tab | Switch panes |
+| Tab, Shift+Tab | Cycle forward or backward through the file panes and queue |
 | Arrows, Enter | Navigate and open directories |
+| Ctrl+F | Filter filenames in the focused file pane as you type |
 | Insert or Space | Mark or unmark a file or directory |
 | F2 | Go to a directory or open an SSH endpoint on the right |
 | F3 | Preview a local file |
@@ -30,11 +31,13 @@ Both panes default to the current directory. The left pane is local, and SSH end
 | F11 or O | Choose a theme |
 | F12 or S | Open saved servers from the browser |
 
+**Ctrl+F** filters the focused pane by a case-insensitive filename substring. Press **Enter** to keep the filter, **Tab** to keep it and move focus, or **Esc** to clear it. Each pane keeps its filter until you change directories or clear it. While a filter is active, **F5** only queues items shown in the filtered list.
+
 The bottom area shows the queue on the left and the live transfer log on the right. The log follows the active job while you browse and the selected job when the queue has focus. **Ctrl+K** toggles the queue and **Ctrl+L** toggles the log. The visible pane fills the bottom area when the other is hidden. The app saves both visibility settings.
 
 The queue appears when work is pending or running. After it drains, the log keeps the latest output visible until you hide it with **Ctrl+L**. Double-click the log to open the full captured output. Press **F4** with the queue enabled to review finished jobs and earlier errors. The queue and its output live in memory for the current session.
 
-With queue focus, select a pending job and press **1–4** to set its priority. The queue starts higher priorities first and uses arrival order to break ties. New jobs start at priority **1**. Press **5** to interrupt the active transfer and run the selected job immediately, even while the queue is paused. A paused queue stays paused after that job. Interrupted jobs remain listed for manual retry, and partial destination files may need attention before retrying.
+When jobs are listed and the queue is enabled in the layout, **Tab** moves from the right file pane into the queue. With queue focus, select a pending job and press **1–4** to set its priority. The queue starts higher priorities first and uses arrival order to break ties. New jobs start at priority **1**. Press **5** to interrupt the active transfer and run the selected job immediately, even while the queue is paused. A paused queue stays paused after that job. Interrupted jobs remain listed for manual retry, and partial destination files may need attention before retrying.
 
 Press **C** to cancel the active job and pause the queue, **Enter** to see the selected job's output, **R** to retry a failed, cancelled, or interrupted job, or **Delete** to remove an inactive job. Refresh the file browser with F9 to see newly transferred files.
 
@@ -61,6 +64,8 @@ Use a DNS name or an IPv4 address that both endpoints can resolve or reach. Conf
 On connection, bbcptui looks for an executable `~/.bbcp` and then for `bbcp` on the remote PATH. It runs the candidate with `-#` and checks the version prefix used by the bundled bbcp. If neither is compatible and `~/.bbcp` is absent, bbcptui can upload the local executable over SFTP to a matching Linux system and CPU architecture. It tests the uploaded binary on the remote machine before installing it at `~/.bbcp`. An existing file or symlink at that path is preserved. Use `--no-remote-install` to check compatibility without uploading.
 
 Browsing remains available if the bbcp check or upload fails. Install a compatible bbcp on the remote PATH or at `~/.bbcp` if the local build cannot run there, then press **F9** to check again. The actual transfer still uses bbcp's direct TCP data connection. For uploads and downloads involving a single remote machine, bbcptui selects that remote machine as the listener.
+
+If bbcp reports insufficient space, check free blocks and inodes on the **destination** filesystem with `df -h /destination/path` and `df -i /destination/path`, running them on the receiving host. The bundled build reports the destination path and the block or inode shortage, and handles filesystems that do not report inode counts. A pre-existing remote bbcp executable needs the updated build to report those details when it is the receiver.
 
 Local destination conflicts fail the job. Remote destination conflicts follow bbcp's default behavior, including merging into an existing directory during a recursive copy. The TUI does not enable forced overwrites. Review any partial files after cancelling or retrying a transfer.
 

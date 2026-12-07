@@ -131,6 +131,7 @@ class TransferQueue:
         self.stop_state = None
         self.urgent = None
         self.latest_output = None
+        self.receiving_binary = None
 
     @property
     def has_work(self):
@@ -170,6 +171,14 @@ class TransferQueue:
                     else f"bbcp terminated by signal {-finished}"
                 )
                 self.latest_output = (self.active, self.active.output)
+            if self.active.state == "Failed" and "Insufficient space" in self.active.output:
+                directory = self.active.directory
+                self.active.output = (
+                    f"{self.active.output.rstrip()}\n"
+                    f"Receiving directory: {directory}\n"
+                    f"Receiving bbcp: {self.receiving_binary}"
+                )
+                self.latest_output = (self.active, self.active.output)
             self.log.close()
             self.active = self.process = self.log = None
 
@@ -187,8 +196,10 @@ class TransferQueue:
 
         log = tempfile.TemporaryFile()
         try:
+            command = job.command(self.binary, self.remote)
+            receiver = self.remote.executable(job.directory.host) if job.directory.host else self.binary
             self.process = subprocess.Popen(
-                job.command(self.binary, self.remote), stdin=subprocess.DEVNULL,
+                command, stdin=subprocess.DEVNULL,
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
             )
         except (OSError, ValueError) as error:
@@ -197,6 +208,7 @@ class TransferQueue:
             self.latest_output = (job, job.output)
             return
         self.log, self.active = log, job
+        self.receiving_binary = receiver
         job.state, job.output = "Running", ""
         self.stop_state = None
 

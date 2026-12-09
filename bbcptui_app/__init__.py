@@ -3,6 +3,8 @@ import curses
 import os
 import shutil
 import stat
+import sys
+import termios
 import textwrap
 import unicodedata
 from contextlib import suppress
@@ -12,7 +14,7 @@ from subprocess import SubprocessError
 
 from .directory_cache import DirectoryCache
 from .mouse import Mouse
-from .preferences import THEMES, Config, Server
+from .preferences import FOLDER_MODES, STREAM_COUNTS, THEMES, VERIFY_MODES, Config, Server, ServerFieldError, expand_remote_path
 from .themes import init_palette
 from .transfers import Entry, Location, Transfer, TransferQueue
 
@@ -22,6 +24,12 @@ UP = (curses.KEY_UP, "k")
 DOWN = (curses.KEY_DOWN, "j")
 ENTER = ("\n", "\r", curses.KEY_ENTER)
 HELP_KEYS = ("?", curses.KEY_F1)
+SERVER_FIELDS = (
+    ("Username", "Your login on the server, such as alice. Blank uses your SSH config."),
+    ("Server hostname or IP address", "Such as storage.example.com or 192.168.1.20"),
+    ("Remote path", "Folder to open, such as /data/incoming or ~/ for your home folder"),
+    ("Display name (optional)", "Shown in the server list. Defaults to the hostname."),
+)
 FILE_NAVIGATION_KEYS = (
     curses.KEY_UP, curses.KEY_DOWN, curses.KEY_PPAGE, curses.KEY_NPAGE,
     curses.KEY_HOME, curses.KEY_END,
@@ -50,6 +58,17 @@ def format_size(size: int) -> str:
         if size < 1024 ** (exponent + 1):
             break
     return f"{size / 1024 ** exponent:.1f} {unit}"
+
+
+def disable_flow_control():
+    # Ctrl+S would otherwise pause terminal output, so the next screen write
+    # blocks and the app stops responding until Ctrl+Q. curses restores the
+    # original terminal settings on exit.
+    with suppress(termios.error, OSError, ValueError):
+        fd = sys.stdin.fileno()
+        attributes = termios.tcgetattr(fd)
+        attributes[0] &= ~(termios.IXON | termios.IXOFF)
+        termios.tcsetattr(fd, termios.TCSANOW, attributes)
 
 
 def clamp(index, length):
@@ -141,6 +160,7 @@ class Panel:
 class Browser:
     def __init__(self, screen, left, right, queue, config, mouse_enabled=True):
         self.screen = screen
+        disable_flow_control()
         self.mouse = Mouse()
         if mouse_enabled:
             self.mouse.enable()
@@ -302,7 +322,7 @@ class Browser:
         jobs = self.queue.jobs
         self.frame(top, 0, height, width, "Queue", self.queue_focused)
         self.transfer_buttons(top, width)
-        heading = "Pri State       File"
+        heading = "Pri State          File"
         if show_destination:
             heading += "  →  Destination"
         self.draw(top + 1, 2, heading, "marked", width - 4)
@@ -316,7 +336,7 @@ class Browser:
             name = Path(job.source.path).name
             if show_destination:
                 name += f"  →  {job.target}"
-            self.draw(row, 2, f"{job.priority:<4}{job.state:<12}{name}", style, width - 4)
+            self.draw(row, 2, f"{job.priority:<4}{job.state:<15}{name}", style, width - 4)
             self.mouse.bind(row, 1, width - 2, ("job", index_for_row), ("log", index_for_row))
         if not jobs:
             self.draw(top + 2, 2, "F5 queues a copy.", width=width - 4)
@@ -585,31 +605,124 @@ class Browser:
         return key, self.navigate(key, index, len(items), page)
 
     def settings(self):
-        index = THEMES.index(self.config.preferences.theme)
+        # Each row cycles through its choices: (preference, choices, label, description).
+        rows = (
+            ("folder_mode", FOLDER_MODES, "Folder transfers",
+             {"Stream": "one tar stream per folder, fastest for many files",
+              "Per file": "bbcp copies files one at a time, with a file count"}),
+            ("compression", (True, False), "Compression",
+             {True: "compress data in transit (bbcp -c 1)", False: "send data as is"}),
+            ("verify", VERIFY_MODES, "Verify",
+             {"Off": "no checksums",
+              "In transit": "bbcp checks each block with c32c",
+              "Full": "c32c in transit, then compare sha256 of every file on both hosts"}),
+            ("streams", STREAM_COUNTS, "Network streams",
+             {count: "parallel TCP connections; more help on lossy or long-distance links"
+              for count in STREAM_COUNTS}),
+            ("theme", THEMES, "Theme", {}),
+        )
+        index = 0
         while True:
-            current = self.config.preferences.theme
-            items = [f"{'*' if theme == current else ' '} {theme}" for theme in THEMES]
+            preferences = self.config.preferences
+            items = []
+            for name, choices, label, descriptions in rows:
+                value = getattr(preferences, name)
+                shown = ("On" if value else "Off") if isinstance(value, bool) else str(value)
+                detail = descriptions.get(value, "")
+                items.append(f"{label:<18}{shown:<12}{detail}")
             key, index = self.menu(
-                "Theme options", items, index, (("Enter Apply", "\n"), ("Esc Back", "\x1b")),
+                "Options · new settings apply to jobs queued afterwards", items, index,
+                (("Enter Change", "\n"), ("← → Change", curses.KEY_RIGHT), ("Esc Back", "\x1b")),
             )
             if key in ("\x1b", curses.KEY_F11):
                 return
-            if key in ENTER and THEMES[index] != current:
+            if key in ENTER or key in (" ", curses.KEY_RIGHT, curses.KEY_LEFT):
+                name, choices, label, _ = rows[index]
+                step = -1 if key == curses.KEY_LEFT else 1
+                value = choices[(choices.index(getattr(preferences, name)) + step) % len(choices)]
                 try:
-                    self.config.update(theme=THEMES[index])
-                    self.palette = init_palette(THEMES[index])
-                    self.status = f"{THEMES[index]} theme saved."
+                    self.config.update(**{name: value})
+                    if name == "theme":
+                        self.palette = init_palette(value)
+                    shown = ("On" if value else "Off") if isinstance(value, bool) else str(value)
+                    self.status = f"{label}: {shown} (saved)."
                 except ERRORS as error:
                     self.status = str(error)
 
     def edit_server(self, server=None):
-        name = self.prompt("Server name (Ctrl-U clears)", server.name if server else "")
-        if name is None:
-            return None
-        endpoint = self.prompt("user@host:/path (Ctrl-U clears)", server.endpoint if server else "")
-        if endpoint is None:
-            return None
-        return Server(name.strip(), endpoint.strip())
+        values = server.form_values if server else ["", "", "", ""]
+        focus, error = 0, ""
+        last = len(SERVER_FIELDS) - 1
+        while True:
+            self.tick_transfers()
+            self.mouse.clear()
+            self.screen.erase()
+            rows, columns = self.screen.getmaxyx()
+            hints = rows >= 4 * len(SERVER_FIELDS) + 9
+            step = 3 if hints else 2
+            height = step * len(SERVER_FIELDS) + 7
+            width = min(columns - 2, 76)
+            if rows < height + 1 or width < 30:
+                self.draw(0, 0, "Resize terminal or press Esc.")
+            else:
+                top, x = max(0, (rows - 1 - height) // 2), (columns - width) // 2
+                inner = width - 4
+                self.frame(top, x, height, width, "Edit server" if server else "Add server")
+                self.draw(top + 1, x + 2, "Fill in the fields to save an SSH server.", width=inner)
+                for index, (label, hint) in enumerate(SERVER_FIELDS):
+                    row = top + 3 + index * step
+                    focused = index == focus
+                    self.draw(row, x + 2, label, "marked" if focused else "panel", inner)
+                    field_style = "selection" if focused else "bar"
+                    shown = values[index][-(inner - 2):] if focused else values[index]
+                    self.draw(row + 1, x + 2, " " * inner, field_style)
+                    self.draw(row + 1, x + 3, shown + ("▏" if focused else ""), field_style, inner - 2)
+                    if hints:
+                        self.draw(row + 2, x + 4, hint, width=inner - 2)
+                    self.mouse.bind(row, x + 1, width - 2, ("field", index))
+                    self.mouse.bind(row + 1, x + 1, width - 2, ("field", index))
+                footer = top + height - 3
+                user, host, path, _ = (value.strip() for value in values)
+                path = expand_remote_path(user, path)
+                preview = f"{user + '@' if user else ''}{host or '<host>'}:{path or '<path>'}"
+                self.draw(footer, x + 2, "Connects to  " + preview, width=inner)
+                if error:
+                    self.draw(footer + 1, x + 2, error, "marked", inner)
+                enter = "Enter Save" if focus == last else "Enter Next"
+                self.buttons(rows - 1, 0, (
+                    (enter, "\n"), ("F2 Save", curses.KEY_F2), ("Tab Next field", "\t"),
+                    ("S-Tab Previous", curses.KEY_BTAB), ("^U Clear", "\x15"), ("Esc Cancel", "\x1b"),
+                ), gap=2)
+            self.screen.refresh()
+            try:
+                key = self.read_key()
+            except curses.error:
+                continue
+            if key is None:
+                continue
+            if key == "\x1b":
+                return None
+            if isinstance(key, tuple):
+                focus = key[1]
+                continue
+            if key == curses.KEY_F2 or (key in ENTER and focus == last):
+                try:
+                    return Server.from_form(values)
+                except ServerFieldError as field_error:
+                    focus, error = field_error.field, str(field_error)
+                except ValueError as value_error:
+                    error = str(value_error)
+                continue
+            if key in ENTER or key in ("\t", curses.KEY_DOWN):
+                focus = min(focus + 1, last)
+            elif key in (curses.KEY_BTAB, curses.KEY_UP):
+                focus = max(focus - 1, 0)
+            elif key in (curses.KEY_BACKSPACE, "\b", "\x7f"):
+                values[focus] = values[focus][:-1]
+            elif key == "\x15":
+                values[focus] = ""
+            elif isinstance(key, str) and key.isprintable():
+                values[focus] += key
 
     def servers(self):
         index = 0
@@ -732,8 +845,14 @@ class Browser:
         elif key == curses.KEY_F5:
             entries = panel.sources()
             destination = self.panels[1 - self.focus].location
+            preferences = self.config.preferences
             self.queue.jobs.extend(
-                Transfer(panel.location.child(entry.name), destination, entry.kind == "d")
+                Transfer(
+                    panel.location.child(entry.name), destination, entry.kind == "d",
+                    stream=entry.kind == "d" and preferences.folder_mode == "Stream",
+                    compress=preferences.compression, verify=preferences.verify,
+                    streams=preferences.streams,
+                )
                 for entry in entries
             )
             panel.marked.difference_update(entry.name for entry in entries)
@@ -870,7 +989,7 @@ class Browser:
 
 HELP = """GETTING STARTED
 
-Use F2 or the F12 server browser to open user@host:/absolute/path.
+Use F12 to add a server with its username, hostname and path, or use F2 to open user@host:/absolute/path.
 Example  kyle@storage.example:/data/incoming
 From the shell  ./bbcptui ~/source user@host:/data/incoming
 SSH connections always open in the right pane. Set up SSH authentication and known hosts first. The remote host needs GNU find for browsing. The app checks for bbcp and can install a compatible copy over SFTP. Transfers use bbcp's direct data connection.
@@ -889,7 +1008,7 @@ F7          Create a local directory
 F8          Delete selected or visible marked items after confirmation
 F9          Fetch fresh listings and recheck remote bbcp
 F10 or q    Quit from the main screen
-F11 or o    Open theme options
+F11 or o    Open options: folder transfers, compression, verify, theme
 F12 or s    Open saved servers and connect in the right pane
 
 FILE PANES AND NAVIGATION
@@ -928,7 +1047,16 @@ Jobs with the same priority run in arrival order. A priority-5 job can run while
 SERVERS AND THEMES
 
 Servers             A adds, E edits, Delete removes, Enter connects
-Theme options       Enter applies the selected theme
+Server form         Tab / Shift+Tab move between fields, Enter on the last field or F2 saves
+Options             Enter or Left/Right changes the selected setting
+
+TRANSFER OPTIONS (F11)
+
+Folder transfers    Stream sends each folder as one tar stream, which is much faster for many small files on high-latency links. Per file uses bbcp's own recursive copy and shows a file count against the total.
+Compression         On compresses data in transit with bbcp -c 1. It helps on slow links with compressible data and costs CPU on both hosts.
+Network streams     Parallel TCP connections per transfer (bbcp -s), 4 to 64. More streams help on lossy or long-distance links. The default is 32.
+Verify              Off uses no checksums. In transit has bbcp check every block with CRC32C (c32c). Full also hashes every file with sha256sum on both hosts after the copy and lists any file that differs or is missing. The queue shows Verifying, then Verified or Verify failed.
+Settings apply to jobs queued after the change. Each job's log starts with the mode it used.
 Esc                 Return to the main screen
 
 MOUSE AND VIEWERS

@@ -31,7 +31,7 @@ Both panes default to the current directory. The left pane is local, and SSH end
 | H, F9 | Toggle hidden files or refresh both panes |
 | ? or F1 | Open the full shortcut reference and SSH examples |
 | F10 or q | Quit |
-| F11 or O | Choose a theme |
+| F11 or O | Options: folder transfers, compression, verify, and theme |
 | F12 or S | Open saved servers from the browser |
 
 **Ctrl+F** filters the focused pane by a case-insensitive filename substring. Use **Up** and **Down** to select a match, **Insert** to mark it, **F5** to queue a copy, or **Enter** or **Right Arrow** to open a directory. **Enter** on a file keeps the filter, **Tab** keeps it and moves focus, and **Esc** clears it. Each pane keeps its filter until you change directories or clear it. While a filter is active, **F5** only queues items shown in the filtered list.
@@ -56,9 +56,28 @@ Mouse support is enabled when the terminal supports it. Run `./bbcptui --no-mous
 
 ## Preferences and saved servers
 
-On first launch, bbcptui creates `~/.config/bbcptui/bbcptui.conf` if it is missing. The file stores the selected theme, each file pane's hidden-file setting, queue and log visibility, and saved server profiles. **F11** lets you choose Blue, Dracula, or Solarized. Press **Enter** to apply and save the theme immediately. Terminals with fewer than 256 colors use simplified palettes.
+On first launch, bbcptui creates `~/.config/bbcptui/bbcptui.conf` if it is missing. The file stores the transfer options, the selected theme, each file pane's hidden-file setting, queue and log visibility, and saved server profiles. In **F11** Options, select a row and press **Enter** or **Left**/**Right** to change it. Changes are saved immediately. The theme can be Blue, Dracula, or Solarized. Terminals with fewer than 256 colors use simplified palettes.
 
-Open **F12** to manage servers. Press **A** to add a display name and an endpoint such as `user@server.example:/data/incoming`, **E** to edit, or **Delete** to remove the selected profile. Press **Enter** to open that endpoint in the right pane. Profiles store the endpoint and display name. SSH handles authentication through your existing configuration.
+Open **F12** to manage servers. Press **A** to add a server or **E** to edit the selected one. The form asks for the username, the server's hostname or IP address, the remote path, and an optional display name. Leave the username blank to use the one from your SSH configuration. The remote path must be a full path such as `/data/incoming`, or start with `~`. The form expands `~/` to the user's home folder, `/home/<username>` (or `/root` for root), and `~name/` to `/home/name`. A `~` path needs a username, and servers that keep home folders elsewhere need the full path. Use **Tab** and **Shift+Tab** to move between fields, and press **Enter** on the last field or **F2** to save. If a field is invalid, the form moves to it and explains the problem. Press **Delete** to remove the selected profile. Press **Enter** to open that endpoint in the right pane. Profiles store the endpoint and display name. SSH handles authentication through your existing configuration.
+
+## Transfer options
+
+Open **F11** to change how new jobs transfer. A job uses the settings in effect when you queue it, and its log starts with a `Mode:` line that shows them.
+
+| Option | Choices | Default |
+| --- | --- | --- |
+| Folder transfers | **Stream** or **Per file** | Stream |
+| Compression | **On** or **Off** | On |
+| Verify | **Off**, **In transit**, or **Full** | In transit |
+| Network streams | **4**, **8**, **16**, **32**, or **64** | 32 |
+
+**Folder transfers.** Stream sends each queued folder as a single `tar` archive through bbcp's named-pipe mode (`-N io`). bbcp's recursive copy requests files one at a time and waits a network round trip for each. Streaming avoids that wait, which makes the largest difference for many small files on high-latency links. The queue shows how many files the receiving side has extracted. Both hosts need `tar`, `sh`, and `base64`. A streamed folder that fails partway must be copied again, and partial files may remain at the destination. **Per file** uses bbcp's recursive copy and shows progress against the total file count. Single files always use bbcp directly.
+
+**Compression.** On adds `-c 1` (zlib level 1 in bbcp). It helps on slow links with compressible data. On fast links or with data that is already compressed, turn it off to save CPU.
+
+**Verify.** In transit adds `-E c32c`, so bbcp checks every block with CRC32C and fails the transfer on a mismatch. Full does the same and then hashes every file with `sha256sum` on both hosts and compares the results. The queue shows **Verifying**, then **Verified** or **Verify failed**. A failed check lists the files that differ or are missing in the job's log. Both hosts need `sha256sum`, `find`, `sort`, and `xargs`.
+
+**Network streams.** Each transfer uses this many parallel TCP connections (`-s`) with a 4 MiB window each (`-w 4m`). bbcp's defaults of 4 streams and a 128 KiB window limit throughput on links with high round-trip time. On links that drop packets, each TCP connection slows sharply after a loss, so more streams recover much of the lost throughput. The kernel can cap the window at `net.core.rmem_max` and `net.core.wmem_max`.
 
 ## Remote directory cache
 

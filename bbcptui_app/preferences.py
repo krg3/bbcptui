@@ -4,9 +4,38 @@ import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+import re
+
 from .transfers import Location
 
 THEMES = ("Blue", "Dracula", "Solarized")
+FOLDER_MODES = ("Stream", "Per file")
+VERIFY_MODES = ("Off", "In transit", "Full")
+STREAM_COUNTS = (4, 8, 16, 32, 64)
+NAME_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+# Indexes of the server form fields, in display order.
+USER_FIELD, HOST_FIELD, PATH_FIELD, NAME_FIELD = range(4)
+
+
+def home_directory(user):
+    return "/root" if user == "root" else f"/home/{user}"
+
+
+def expand_remote_path(user, path):
+    """Expand ~, ~/dir and ~name/dir using the conventional Linux home layout."""
+    if not path.startswith("~"):
+        return path
+    head, separator, rest = path[1:].partition("/")
+    owner = head or user
+    if not owner or not NAME_PART.fullmatch(owner):
+        return path
+    return home_directory(owner) + (separator + rest if rest else "")
+
+
+class ServerFieldError(ValueError):
+    def __init__(self, field, message):
+        super().__init__(message)
+        self.field = field
 
 
 @dataclass(frozen=True)
@@ -24,6 +53,42 @@ class Server:
     def location(self):
         return Location.parse(self.endpoint)
 
+    @property
+    def form_values(self):
+        """Return the form fields: username, host, path, display name."""
+        location = self.location
+        user, _, host = location.host.rpartition("@")
+        return [user, host, location.path, self.name]
+
+    @classmethod
+    def from_form(cls, values):
+        user, host, path, name = (value.strip() for value in values)
+        if "@" in host and not user:
+            # Accept user@host typed into the host field.
+            user, _, host = host.rpartition("@")
+        if "@" in user:
+            raise ServerFieldError(USER_FIELD, "Enter only the username here. The server goes in the next field.")
+        if user and not NAME_PART.fullmatch(user):
+            raise ServerFieldError(USER_FIELD, "Usernames can contain letters, digits, '.', '_' and '-'.")
+        if not host:
+            raise ServerFieldError(HOST_FIELD, "Enter the server's hostname or IP address.")
+        if ":" in host:
+            raise ServerFieldError(HOST_FIELD, "Enter only the hostname or IPv4 address. The path goes in the next field.")
+        if not NAME_PART.fullmatch(host):
+            raise ServerFieldError(HOST_FIELD, "Hostnames can contain letters, digits, '.', '_' and '-'.")
+        if not path:
+            raise ServerFieldError(PATH_FIELD, "Enter the remote folder to open, such as /data/incoming.")
+        if path.startswith("~") and not user and path[1:2] in ("", "/"):
+            raise ServerFieldError(USER_FIELD, "Enter a username so ~ can be expanded, or use a full remote path.")
+        path = expand_remote_path(user, path)
+        if not path.startswith("/"):
+            raise ServerFieldError(PATH_FIELD, "Use a full path that starts with / or ~, such as /data or ~/data.")
+        for field, value in ((PATH_FIELD, path), (NAME_FIELD, name)):
+            if not value.isprintable():
+                raise ServerFieldError(field, "Fields can only contain printable characters.")
+        endpoint = f"{user}@{host}:{path}" if user else f"{host}:{path}"
+        return cls(name or host, endpoint)
+
 
 @dataclass(frozen=True)
 class Preferences:
@@ -34,6 +99,25 @@ class Preferences:
     queue_visible: bool = True
     log_visible: bool = True
     remote_cache: bool = True
+    folder_mode: str = "Stream"
+    compression: bool = True
+    verify: str = "In transit"
+    streams: int = 32
+
+
+def choice(parser, key, choices, default):
+    value = parser.get("preferences", key, fallback=default).strip()
+    for option in choices:
+        if value.casefold() == option.casefold():
+            return option
+    raise ValueError(f"Unknown {key} {value!r}; use one of {', '.join(choices)}")
+
+
+def stream_count(parser):
+    value = parser.getint("preferences", "streams", fallback=Preferences.streams)
+    if value not in STREAM_COUNTS:
+        raise ValueError(f"Unknown streams {value}; use one of {', '.join(map(str, STREAM_COUNTS))}")
+    return value
 
 
 class Config:
@@ -72,6 +156,10 @@ class Config:
                 queue_visible=parser.getboolean("preferences", "queue_visible", fallback=True),
                 log_visible=parser.getboolean("preferences", "log_visible", fallback=True),
                 remote_cache=parser.getboolean("preferences", "remote_cache", fallback=Preferences.remote_cache),
+                folder_mode=choice(parser, "folder_mode", FOLDER_MODES, Preferences.folder_mode),
+                compression=parser.getboolean("preferences", "compression", fallback=Preferences.compression),
+                verify=choice(parser, "verify", VERIFY_MODES, Preferences.verify),
+                streams=stream_count(parser),
             )
         except (KeyError, ValueError, configparser.Error) as error:
             self.load_error(error)
@@ -92,6 +180,10 @@ class Config:
             "queue_visible": str(preferences.queue_visible).lower(),
             "log_visible": str(preferences.log_visible).lower(),
             "remote_cache": str(preferences.remote_cache).lower(),
+            "folder_mode": preferences.folder_mode,
+            "compression": str(preferences.compression).lower(),
+            "verify": preferences.verify,
+            "streams": str(preferences.streams),
         }
         for index, server in enumerate(preferences.servers, 1):
             parser[f"server {index}"] = {"name": server.name, "endpoint": server.endpoint}

@@ -12,6 +12,7 @@ THEMES = ("Blue", "Dracula", "Solarized")
 FOLDER_MODES = ("Stream", "Per file")
 VERIFY_MODES = ("Off", "In transit", "Full")
 STREAM_COUNTS = (4, 8, 16, 32, 64)
+LARGE_FILE_MIB = (1, 4, 16, 64, 256)
 NAME_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 # Indexes of the server form fields, in display order.
 USER_FIELD, HOST_FIELD, PATH_FIELD, NAME_FIELD = range(4)
@@ -103,6 +104,7 @@ class Preferences:
     compression: bool = True
     verify: str = "In transit"
     streams: int = 32
+    large_file_mib: int = 16
 
 
 def choice(parser, key, choices, default):
@@ -113,11 +115,15 @@ def choice(parser, key, choices, default):
     raise ValueError(f"Unknown {key} {value!r}; use one of {', '.join(choices)}")
 
 
-def stream_count(parser):
-    value = parser.getint("preferences", "streams", fallback=Preferences.streams)
-    if value not in STREAM_COUNTS:
-        raise ValueError(f"Unknown streams {value}; use one of {', '.join(map(str, STREAM_COUNTS))}")
+def whole_number(parser, key, choices, default):
+    value = parser.getint("preferences", key, fallback=default)
+    if value not in choices:
+        raise ValueError(f"Unknown {key} {value}; use one of {', '.join(map(str, choices))}")
     return value
+
+
+def stream_count(parser):
+    return whole_number(parser, "streams", STREAM_COUNTS, Preferences.streams)
 
 
 class Config:
@@ -160,6 +166,7 @@ class Config:
                 compression=parser.getboolean("preferences", "compression", fallback=Preferences.compression),
                 verify=choice(parser, "verify", VERIFY_MODES, Preferences.verify),
                 streams=stream_count(parser),
+                large_file_mib=whole_number(parser, "large_file_mib", LARGE_FILE_MIB, Preferences.large_file_mib),
             )
         except (KeyError, ValueError, configparser.Error) as error:
             self.load_error(error)
@@ -184,6 +191,7 @@ class Config:
             "compression": str(preferences.compression).lower(),
             "verify": preferences.verify,
             "streams": str(preferences.streams),
+            "large_file_mib": str(preferences.large_file_mib),
         }
         for index, server in enumerate(preferences.servers, 1):
             parser[f"server {index}"] = {"name": server.name, "endpoint": server.endpoint}

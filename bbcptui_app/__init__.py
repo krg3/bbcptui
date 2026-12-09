@@ -14,7 +14,7 @@ from subprocess import SubprocessError
 
 from .directory_cache import DirectoryCache
 from .mouse import Mouse
-from .preferences import FOLDER_MODES, STREAM_COUNTS, THEMES, VERIFY_MODES, Config, Server, ServerFieldError, expand_remote_path
+from .preferences import FOLDER_MODES, LARGE_FILE_MIB, STREAM_COUNTS, THEMES, VERIFY_MODES, Config, Server, ServerFieldError, expand_remote_path
 from .themes import init_palette
 from .transfers import Entry, Location, Transfer, TransferQueue
 
@@ -608,8 +608,10 @@ class Browser:
         # Each row cycles through its choices: (preference, choices, label, description).
         rows = (
             ("folder_mode", FOLDER_MODES, "Folder transfers",
-             {"Stream": "one tar stream per folder, fastest for many files",
+             {"Stream": "small files in one tar stream, large files by bbcp",
               "Per file": "bbcp copies files one at a time, with a file count"}),
+            ("large_file_mib", LARGE_FILE_MIB, "bbcp for files over",
+             {size: "in Stream mode, larger files skip tar and go to bbcp" for size in LARGE_FILE_MIB}),
             ("compression", (True, False), "Compression",
              {True: "compress data in transit (bbcp -c 1)", False: "send data as is"}),
             ("verify", VERIFY_MODES, "Verify",
@@ -628,8 +630,10 @@ class Browser:
             for name, choices, label, descriptions in rows:
                 value = getattr(preferences, name)
                 shown = ("On" if value else "Off") if isinstance(value, bool) else str(value)
+                if name == "large_file_mib":
+                    shown += " MiB"
                 detail = descriptions.get(value, "")
-                items.append(f"{label:<18}{shown:<12}{detail}")
+                items.append(f"{label:<21}{shown:<12}{detail}")
             key, index = self.menu(
                 "Options · new settings apply to jobs queued afterwards", items, index,
                 (("Enter Change", "\n"), ("← → Change", curses.KEY_RIGHT), ("Esc Back", "\x1b")),
@@ -852,6 +856,7 @@ class Browser:
                     stream=entry.kind == "d" and preferences.folder_mode == "Stream",
                     compress=preferences.compression, verify=preferences.verify,
                     streams=preferences.streams,
+                    large_file_bytes=preferences.large_file_mib * 1024 * 1024,
                 )
                 for entry in entries
             )
@@ -1052,8 +1057,9 @@ Options             Enter or Left/Right changes the selected setting
 
 TRANSFER OPTIONS (F11)
 
-Folder transfers    Stream sends each folder as one tar stream, which is much faster for many small files on high-latency links. Per file uses bbcp's own recursive copy and shows a file count against the total.
+Folder transfers    Stream sends each folder's small files as one tar stream, which is much faster for many small files on high-latency links. Files larger than the "bbcp for files over" size are then copied by bbcp. The queue shows Scanning while it lists them. Per file uses bbcp's own recursive copy and shows a file count against the total.
 Compression         On compresses data in transit with bbcp -c 1. It helps on slow links with compressible data and costs CPU on both hosts.
+bbcp for files over In Stream mode, files larger than this many MiB skip tar and are copied by bbcp after the stream, keeping their folders. The default is 16 MiB.
 Network streams     Parallel TCP connections per transfer (bbcp -s), 4 to 64. More streams help on lossy or long-distance links. The default is 32.
 Verify              Off uses no checksums. In transit has bbcp check every block with CRC32C (c32c). Full also hashes every file with sha256sum on both hosts after the copy and lists any file that differs or is missing. The queue shows Verifying, then Verified or Verify failed.
 Settings apply to jobs queued after the change. Each job's log starts with the mode it used.

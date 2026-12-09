@@ -1,3 +1,19 @@
+bbcptui (1.5) trixie; urgency=medium
+
+  * Stream folder transfers as a single tar archive through bbcp (-N io),
+    avoiding a network round trip per file. Files over a configurable size
+    (default 16 MiB) skip tar and are copied by bbcp after the stream.
+  * Add in-transit compression (bbcp -c 1), switchable in Options.
+  * Add Verify options: Off, In transit (bbcp -E c32c), and Full, which
+    also compares sha256 hashes of every file on both hosts after the copy.
+  * Use 32 parallel streams and a 4 MiB window by default; the stream count
+    is configurable in Options.
+  * Replace the server prompts with a form for username, host, remote path,
+    and display name, with per-field validation and ~ path expansion.
+  * Disable terminal XON/XOFF flow control so Ctrl+S cannot freeze the app.
+
+ -- Kyle Grablander <kyle.grablander@gmail.com>  Wed, 09 Dec 2026 12:00:00 +0700
+
 bbcptui (1.1+1) trixie; urgency=medium
 
   * Use the configured SSH endpoint for the remote bbcp data listener.

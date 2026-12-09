@@ -1,6 +1,6 @@
 Name:           bbcptui
-Version:        1.1
-Release:        2%{?dist}
+Version:        1.5
+Release:        1%{?dist}
 Summary:        Dual-pane terminal file browser and transfer queue for bbcp
 License:        LicenseRef-bbcptui AND LGPL-3.0-or-later AND GPL-3.0-only AND LicenseRef-NetLogger
 URL:            https://github.com/krg3/bbcptui
@@ -64,5 +64,8 @@ test "$("%{buildroot}%{_prefix}/lib/%{name}/bbcp" -#)" = 17.12.00.00.0
 %doc %{_docdir}/%{name}/README.md
 
 %changelog
+* Wed Dec 09 2026 Kyle Grablander <kyle.grablander@gmail.com> - 1.5-1
+- Stream folders with tar, add compression, verify options, and 32 streams.
+
 * Tue Dec 08 2026 Kyle Grablander <kyle.grablander@gmail.com> - 1.1-2
 - Package bbcptui with bbcp 17.12.00.00.0 for Fedora and Enterprise Linux.

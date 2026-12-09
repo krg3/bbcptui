@@ -67,11 +67,18 @@ Open **F11** to change how new jobs transfer. A job uses the settings in effect 
 | Option | Choices | Default |
 | --- | --- | --- |
 | Folder transfers | **Stream** or **Per file** | Stream |
+| bbcp for files over | **1**, **4**, **16**, **64**, or **256** MiB | 16 MiB |
 | Compression | **On** or **Off** | On |
 | Verify | **Off**, **In transit**, or **Full** | In transit |
 | Network streams | **4**, **8**, **16**, **32**, or **64** | 32 |
 
-**Folder transfers.** Stream sends each queued folder as a single `tar` archive through bbcp's named-pipe mode (`-N io`). bbcp's recursive copy requests files one at a time and waits a network round trip for each. Streaming avoids that wait, which makes the largest difference for many small files on high-latency links. The queue shows how many files the receiving side has extracted. Both hosts need `tar`, `sh`, and `base64`. A streamed folder that fails partway must be copied again, and partial files may remain at the destination. **Per file** uses bbcp's recursive copy and shows progress against the total file count. Single files always use bbcp directly.
+**Folder transfers.** Stream sends a queued folder in up to three steps:
+
+1. **Scanning.** bbcptui lists the files larger than the **bbcp for files over** size on the source host.
+2. **Streaming.** Everything else, including every folder, symlink, and empty folder, goes as a single `tar` archive through bbcp's named-pipe mode (`-N io`). The queue shows how many files the receiving side has extracted.
+3. **Copying large files.** bbcp copies the large files into their folders in one run (`-d` and `-I`), and the queue counts them against the total.
+
+bbcp's recursive copy requests files one at a time and waits a network round trip for each. Streaming avoids that wait, which makes the largest difference for many small files on high-latency links. Large files never go through `tar`. On a link with a 250 ms round trip, bbcp spent about 2 seconds of overhead per file, which matters little for large files. Both hosts need `tar`, `sh`, and `base64`. A streamed folder that fails partway must be copied again, and partial files may remain at the destination. **Per file** uses bbcp's recursive copy and shows progress against the total file count. Single files always use bbcp directly.
 
 **Compression.** On adds `-c 1` (zlib level 1 in bbcp). It helps on slow links with compressible data. On fast links or with data that is already compressed, turn it off to save CPU.
 
@@ -101,10 +108,10 @@ Local destination conflicts fail the job. Remote destination conflicts follow bb
 
 ## Linux packages
 
-All packages install `bbcptui` on PATH and include a private copy of bbcp. The package versions are 1.1+1 on Debian and 1.1-2 on Arch. Both bundle bbcp 17.12.00.00.0.
+All packages install `bbcptui` on PATH and include a private copy of bbcp. The package version is 1.5 on Debian, 1.5-1 on Arch, and 1.5-1 for RPM. All bundle bbcp 17.12.00.00.0.
 
-- **Debian 13 (amd64)**. Install the built package with `sudo apt install ./bbcptui_1.1+1_amd64.deb`. To rebuild on Debian, install `build-essential debhelper libssl-dev zlib1g-dev libnsl-dev` and run `dpkg-buildpackage -b -us -uc` from this checkout. The build writes the package one directory above the checkout.
-- **Arch Linux (x86_64)**. With `base-devel` available, run `makepkg -s` from this checkout. Install the result with `sudo pacman -U ./bbcptui-1.1-2-x86_64.pkg.tar.zst`.
+- **Debian 13 (amd64)**. Install the built package with `sudo apt install ./bbcptui_1.5_amd64.deb`. To rebuild on Debian, install `build-essential debhelper libssl-dev zlib1g-dev libnsl-dev` and run `dpkg-buildpackage -b -us -uc` from this checkout. The build writes the package one directory above the checkout.
+- **Arch Linux (x86_64)**. With `base-devel` available, run `makepkg -s` from this checkout. Install the result with `sudo pacman -U ./bbcptui-1.5-1-x86_64.pkg.tar.zst`.
 
 ### RPM packages
 

@@ -1,0 +1,23 @@
+[package]
+name = "bbcp"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "LGPL-3.0-or-later"
+description = "Multi-stream network copy, wire-compatible with bbcp 17.12"
+
+[dependencies]
+crc32c = "0.6"
+crc32fast = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+libc = "0.2"
+md-5 = "0.10"
+simd-adler32 = "0.3"
+snow = "0.10"
+socket2 = { version = "0.6", features = ["all"] }
+zstd = { version = "0.14", default-features = false }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

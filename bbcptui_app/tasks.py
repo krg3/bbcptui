@@ -1,0 +1,34 @@
+import queue
+import threading
+from subprocess import SubprocessError
+
+ERRORS = (OSError, ValueError, SubprocessError)
+
+
+class Tasks:
+    """Runs slow work in threads and hands the results back to the interface."""
+
+    def __init__(self):
+        self.finished = queue.Queue()
+        self.running = 0
+
+    def start(self, work, done, failed):
+        """Call `done(result)` or `failed(error)` from `poll`, never from a thread."""
+        def run():
+            try:
+                result, callback = work(), done
+            except ERRORS as error:
+                result, callback = error, failed
+            self.finished.put((callback, result))
+
+        self.running += 1
+        threading.Thread(target=run, daemon=True).start()
+
+    def poll(self):
+        while True:
+            try:
+                callback, result = self.finished.get_nowait()
+            except queue.Empty:
+                return
+            self.running -= 1
+            callback(result)

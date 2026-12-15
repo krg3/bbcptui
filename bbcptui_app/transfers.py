@@ -4,12 +4,14 @@ import posixpath
 import re
 import shlex
 import signal
+import stat
 import subprocess
 import tempfile
+import time
 from contextlib import suppress
 from dataclasses import dataclass
 
-from .remote import RemoteBBCP, SSH_OPTIONS, bbcp_ssh, command_error, ssh_command
+from .remote import RemoteBBCP, bbcp_ssh, command_error, ssh_command
 
 HOST = re.compile(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9_][A-Za-z0-9_.-]*")
 # Network tuning. bbcp's defaults (4 streams, 128 KiB window) cap throughput
@@ -63,24 +65,71 @@ class Location:
         if result.returncode:
             raise OSError(command_error(result))
 
+    def rename(self, old, new):
+        if not new or "/" in new or new in (".", ".."):
+            raise ValueError("Enter a single name")
+        source, target = self.child(old).path, self.child(new).path
+        if not self.host:
+            if os.path.lexists(target):
+                raise FileExistsError(f"Already exists: {target}")
+            os.rename(source, target)
+            return
+        source, target = shlex.quote(source), shlex.quote(target)
+        self.run(f"if [ -e {target} ] || [ -L {target} ]; then echo 'Already exists' >&2; exit 1; fi; "
+                 f"mv -- {source} {target}")
+
+    def make_directory(self, name):
+        if not name or "/" in name or name in (".", ".."):
+            raise ValueError("Enter a single name")
+        path = self.child(name).path
+        if self.host:
+            self.run(f"mkdir -- {shlex.quote(path)}")
+        else:
+            os.mkdir(path)
+
+    def preview(self, name, limit=65536):
+        """Return the start of a file as text."""
+        path = self.child(name).path
+        if self.host:
+            # Only a regular file, because reading a pipe or device could block.
+            content = self.run(f"[ -f {shlex.quote(path)} ] && head -c {limit + 1} -- {shlex.quote(path)}")
+        else:
+            descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            with os.fdopen(descriptor, "rb") as file:
+                if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                    raise OSError("Only regular files can be viewed")
+                content = file.read(limit + 1)
+        if b"\0" in content:
+            return "Binary file"
+        text = content[:limit].decode("utf-8", "replace")
+        return text + (f"\n\nOnly the first {limit // 1024} KiB are shown." if len(content) > limit else "")
+
+    def run(self, script):
+        result = subprocess.run(ssh_command(self.host, script), stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=30)
+        if result.returncode:
+            raise OSError(command_error(result))
+        return result.stdout
+
     def list_entries(self):
         if self.host:
+            # %Y is the type that a link leads to.
             command = (
                 f"find {shlex.quote(self.path)}/ -mindepth 1 -maxdepth 1 "
-                r"-printf '%y\0%s\0%f\0'"
+                r"-printf '%y\0%Y\0%s\0%T@\0%f\0'"
             )
             output = subprocess.run(
-                ["ssh", *SSH_OPTIONS, self.host, command],
-                stdin=subprocess.DEVNULL, capture_output=True, timeout=10,
+                ssh_command(self.host, command), stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
             )
             if output.returncode:
                 raise OSError(os.fsdecode(output.stderr).strip() or "SSH directory listing failed")
             fields = output.stdout.split(b"\0")
-            if fields[-1] or (len(fields) - 1) % 3:
+            if fields[-1] or (len(fields) - 1) % 5:
                 raise OSError("Unexpected output from remote find")
             return [
-                Entry(os.fsdecode(fields[i + 2]), os.fsdecode(fields[i]), int(fields[i + 1]))
-                for i in range(0, len(fields) - 1, 3)
+                Entry(os.fsdecode(fields[i + 4]), os.fsdecode(fields[i]), int(fields[i + 2]),
+                      float(fields[i + 3]), fields[i + 1] == b"d")
+                for i in range(0, len(fields) - 1, 5)
             ]
 
         entries = []
@@ -90,7 +139,8 @@ class Location:
                     kind = "l" if item.is_symlink() else (
                         "d" if item.is_dir() else "f" if item.is_file() else "?"
                     )
-                    entries.append(Entry(item.name, kind, item.stat(follow_symlinks=False).st_size))
+                    details = item.stat(follow_symlinks=False)
+                    entries.append(Entry(item.name, kind, details.st_size, details.st_mtime, item.is_dir()))
                 except FileNotFoundError:
                     continue
         return entries
@@ -101,11 +151,41 @@ class Entry:
     name: str
     kind: str
     size: int = 0
+    modified: float = 0
+    leads_to_directory: bool = False
+
+    @property
+    def is_directory(self):
+        """Whether it can be opened, which includes links to directories."""
+        return self.kind == "d" or self.leads_to_directory
 
 
-class DirectoryProgress:
-    # bbcp's percentage messages are for one file. Its verbose output also
-    # reports the indexed total and emits one completion line per copied file.
+UNITS = {b"": 1, b"K": 1 << 10, b"M": 1 << 20, b"G": 1 << 30, b"T": 1 << 40}
+
+
+class RateReader:
+    """Reads the lines bbcp prints every few seconds with -P."""
+
+    progress_line = re.compile(rb"^bbcp: \S+ \S+ +(?:(\d+)%|not) done; ([\d.]+) ([KMGT]?)B/s(?:, avg ([\d.]+) ([KMGT]?)B/s)?")
+    percent = None
+    speed = 0.0
+    # Protocol 1 announces and measures every file separately.
+    per_file = False
+
+    def read_rate(self, line):
+        if line.startswith(b"bbcp: Creating "):
+            self.per_file = True
+        match = self.progress_line.match(line)
+        if match:
+            self.percent = int(match[1]) if match[1] else None
+            # The average is steadier, which makes the time left useful.
+            number, unit = (match[4], match[5]) if match[4] else (match[2], match[3])
+            self.speed = float(number) * UNITS[unit]
+
+
+class DirectoryProgress(RateReader):
+    # bbcp's verbose output also reports the indexed total and emits one
+    # completion line per copied file.
     total_line = re.compile(rb"^bbcp: Copying (\d+) files?(?: and \d+ links?)? in ")
     completion_line = re.compile(rb"^File .+ created; \d+ bytes at .*B/s")
 
@@ -131,11 +211,18 @@ class DirectoryProgress:
             self.partial_line = b""
 
     def count(self, line):
+        self.read_rate(line)
         match = self.total_line.match(line)
         if match:
             self.total = int(match[1])
         elif self.completion_line.match(line):
             self.completed += 1
+
+    @property
+    def fraction(self):
+        if self.total and (self.per_file or self.percent is None) and self.total > 1:
+            return min(1.0, self.completed / self.total)
+        return None if self.percent is None else min(1.0, self.percent / 100)
 
     def summary(self, running):
         if self.total is not None:
@@ -145,7 +232,9 @@ class DirectoryProgress:
         return "Preparing directory transfer…" if running else ""
 
 
-class StreamProgress:
+class StreamProgress(RateReader):
+    # The size of a stream is not known in advance.
+    fraction = None
     # A streamed folder has no bbcp file index. The receiving tar lists each
     # extracted name, one per line, and bbcp's progress lines carry the rate.
     rate_line = re.compile(rb"^bbcp: .*?([\d.]+ [KMGT]?B/s)")
@@ -159,6 +248,7 @@ class StreamProgress:
     update = DirectoryProgress.update
 
     def count(self, line):
+        self.read_rate(line)
         if line.startswith(b"bbcp:"):
             match = self.rate_line.match(line)
             if match:
@@ -194,6 +284,16 @@ class Transfer:
     list_path: str = ""
     earlier_output: str = ""
     output_body: str = ""
+    # Size of a single file. Folders are not measured in advance.
+    size: int | None = None
+    started: float = 0
+    ended: float = 0
+    fraction: float | None = None
+    speed: float = 0
+    files: int | None = None
+    # Several files from one folder, copied together. `source` is the folder.
+    names: tuple = ()
+    sizes: tuple = ()
 
     @property
     def mode(self):
@@ -209,7 +309,22 @@ class Transfer:
 
     @property
     def target(self):
+        if self.names:
+            return self.directory
         return self.directory.child(posixpath.basename(self.source.path))
+
+    @property
+    def label(self):
+        if self.names:
+            return f"{len(self.names)} files: {', '.join(self.names[:20])}"
+        return posixpath.basename(self.source.path)
+
+    @property
+    def pairs(self):
+        """The source and target of every item."""
+        if self.names:
+            return [(self.source.child(name), self.directory.child(name)) for name in self.names]
+        return [(self.source, self.target)]
 
     @property
     def source_parts(self):
@@ -218,26 +333,29 @@ class Transfer:
         return parent or "/", f"./{name}" if name.startswith("-") else name
 
     def check(self):
+        if not self.target.host and not os.path.isdir(self.directory.path):
+            raise NotADirectoryError(f"Destination directory is missing: {self.directory}")
+        for source, target in self.pairs:
+            self.check_pair(source, target)
+
+    def check_pair(self, source_location, target_location):
         if any(character in str(location)
-               for location in (self.source, self.target) for character in "\t\n\r\v\f\x1a"):
+               for location in (source_location, target_location) for character in "\t\n\r\v\f\x1a"):
             raise ValueError("bbcp paths cannot contain tabs or line breaks")
-        if self.source.host == self.target.host:
-            source = self.source.path
-            target = self.target.path
-            if not self.source.host:
+        if source_location.host == target_location.host:
+            source = source_location.path
+            target = target_location.path
+            if not source_location.host:
                 source, target = os.path.realpath(source), os.path.realpath(target)
             if target == source or (self.recursive and target.startswith(source.rstrip("/") + "/")):
                 raise ValueError("Destination is inside the source")
-        if not self.target.host:
-            if not os.path.isdir(self.directory.path):
-                raise NotADirectoryError(f"Destination directory is missing: {self.directory}")
-            # The large-file part writes into the folder the tar part created.
-            if self.phase != "large" and os.path.lexists(self.target.path):
-                raise FileExistsError(f"Destination already exists: {self.target}")
-        if not self.source.host:
+        # The large-file part writes into the folder the tar part created.
+        if not target_location.host and self.phase != "large" and os.path.lexists(target_location.path):
+            raise FileExistsError(f"Destination already exists: {target_location}")
+        if not source_location.host:
             is_expected_type = os.path.isdir if self.recursive else os.path.isfile
-            if os.path.islink(self.source.path) or not is_expected_type(self.source.path):
-                raise OSError(f"Source changed: {self.source}")
+            if os.path.islink(source_location.path) or not is_expected_type(source_location.path):
+                raise OSError(f"Source changed: {source_location}")
 
     def command(self, binary, remote):
         self.check()
@@ -261,6 +379,8 @@ class Transfer:
             base = f"{self.source.host}:{parent}" if self.source.host else parent
             return [*args, "-d", base.rstrip("/") + "/", "-I", self.list_path,
                     str(self.directory).rstrip("/") + "/"]
+        if self.names:
+            return [*args, "-I", self.list_path, str(self.directory).rstrip("/") + "/"]
         if self.recursive:
             args.append("-r")
             return [*args, str(self.source), str(self.directory).rstrip("/") + "/"]
@@ -285,7 +405,8 @@ class Transfer:
             'list=$(mktemp) || exit 2\n'
             "trap 'rm -f \"$list\"' EXIT\n"
             f"find {quoted_name} \\( {self.large_file_test()} \\) -prune -o -print0 > \"$list\" || exit 2\n"
-            'tar --null --no-recursion -T "$list" -cf -'
+            # Keep macOS tar from adding ._ files with Mac-only metadata.
+            'COPYFILE_DISABLE=1 tar --null --no-recursion -T "$list" -cf -'
         )
         # Refuse to merge into an existing destination, like per-file copies.
         receive = (
@@ -302,12 +423,13 @@ class Transfer:
         return programs
 
     def write_large_file_list(self):
-        if any("\n" in path or "\r" in path for path in self.large_files):
-            raise ValueError("Large files with line breaks in their names cannot be listed for bbcp")
+        paths = [str(source) for source, _ in self.pairs] if self.names else self.large_files
+        if any("\n" in path or "\r" in path for path in paths):
+            raise ValueError("Files with line breaks in their names cannot be listed for bbcp")
         with tempfile.NamedTemporaryFile(
             "w", encoding="utf-8", errors="surrogateescape", prefix="bbcptui-", suffix=".list", delete=False,
         ) as stream:
-            stream.write("".join(f"{path}\n" for path in self.large_files))
+            stream.write("".join(f"{path}\n" for path in paths))
         self.list_path = stream.name
 
     def remove_large_file_list(self):
@@ -317,7 +439,13 @@ class Transfer:
             self.list_path = ""
 
     def verify_command(self, location):
-        """Hash every file of this job's copy at location, keyed by relative path."""
+        """Hash every file of this job's copy at location, keyed by relative path.
+
+        The names of files copied together are read from standard input.
+        """
+        if self.names:
+            script = f"cd -- {shlex.quote(location.path)} && xargs -0 {VERIFY_HASH} --"
+            return ssh_command(location.host, script) if location.host else ["sh", "-c", script]
         parent, name = posixpath.split(location.path.rstrip("/"))
         quoted = shlex.quote(name)
         if self.recursive:
@@ -379,10 +507,13 @@ class Verification:
         for location in (job.source, job.target):
             output, errors = tempfile.TemporaryFile(), tempfile.TemporaryFile()
             try:
-                process = subprocess.Popen(
-                    job.verify_command(location), stdin=subprocess.DEVNULL,
-                    stdout=output, stderr=errors, start_new_session=True,
-                )
+                with tempfile.TemporaryFile() as names:
+                    names.writelines(os.fsencode(name) + b"\0" for name in job.names)
+                    names.seek(0)
+                    process = subprocess.Popen(
+                        job.verify_command(location), stdin=names,
+                        stdout=output, stderr=errors, start_new_session=True,
+                    )
             except OSError:
                 output.close()
                 errors.close()
@@ -444,7 +575,10 @@ class TransferQueue:
         self.binary = binary
         self.remote = RemoteBBCP(binary, allow_remote_install)
         self.jobs = []
-        self.enabled = False
+        # New jobs start at once until the queue is stopped.
+        self.enabled = True
+        # Called with each job that has ended, whatever the result.
+        self.on_finish = lambda job: None
         self.active = None
         self.process = None
         self.log = None
@@ -459,6 +593,14 @@ class TransferQueue:
     @property
     def has_work(self):
         return self.active is not None or any(job.state == "Pending" for job in self.jobs)
+
+    def next_job(self):
+        """The next job to start, or None while its server is being checked."""
+        job = max((job for job in self.jobs if job.state == "Pending"),
+                  key=lambda job: job.priority, default=None)
+        if job and {job.source.host, job.directory.host} & self.remote.checking:
+            return None
+        return job
 
     def set_priority(self, job, priority):
         if job.state != "Pending":
@@ -487,7 +629,9 @@ class TransferQueue:
             job.output_body = ""
             self.publish(job)
         job.remove_large_file_list()
+        job.ended = time.time()
         self.active = None
+        self.on_finish(job)
 
     def tick(self):
         if self.verification:
@@ -517,7 +661,11 @@ class TransferQueue:
             output = os.fsdecode(os.pread(fd, 8192, max(0, end - 8192)))
             if self.directory_progress is not None:
                 self.directory_progress.update(fd, end, finished is not None)
-                job.progress = self.directory_progress.summary(running=finished is None)
+                job.fraction, job.speed = self.directory_progress.fraction, self.directory_progress.speed
+                # A single file has no files to count.
+                job.progress = self.directory_progress.summary(running=finished is None) if job.recursive or job.names else ""
+                if (job.recursive or job.names) and job.phase != "large":
+                    job.files = self.directory_progress.completed
 
             if finished is not None:
                 job.state = "Done" if finished == 0 else self.stop_state or "Failed"
@@ -568,14 +716,10 @@ class TransferQueue:
         job = self.urgent
         self.urgent = None
         if job is None and self.enabled:
-            job = max(
-                (job for job in self.jobs if job.state == "Pending"),
-                key=lambda job: job.priority,
-                default=None,
-            )
+            job = self.next_job()
         if job is None:
-            self.enabled = False
             return
+        job.started, job.fraction, job.speed = time.time(), None, 0
         job.output = job.progress = job.earlier_output = job.output_body = ""
         job.large_files = ()
         self.stop_state = None
@@ -588,8 +732,8 @@ class TransferQueue:
             job.check()
             self.scan = Background(job.scan_command())
         except (OSError, ValueError) as error:
-            job.state = "Failed"
-            self.publish(job, str(error))
+            self.active = job
+            self.finish(job, "Failed", str(error))
             return
         self.active = job
         job.state = "Scanning"
@@ -599,7 +743,7 @@ class TransferQueue:
         job.phase = phase
         log = tempfile.TemporaryFile()
         try:
-            if phase == "large":
+            if phase == "large" or job.names:
                 job.write_large_file_list()
             command = job.command(self.binary, self.remote)
             receiver = self.remote.executable(job.directory.host) if job.directory.host else self.binary
@@ -617,9 +761,9 @@ class TransferQueue:
         if phase == "tar":
             self.directory_progress = StreamProgress()
         else:
-            self.directory_progress = DirectoryProgress() if job.recursive else None
-            if phase == "large":
-                self.directory_progress.total = len(job.large_files)
+            self.directory_progress = DirectoryProgress()
+            if phase == "large" or job.names:
+                self.directory_progress.total = len(job.names or job.large_files)
         job.state, job.progress = "Running", ""
         self.publish(job)
 

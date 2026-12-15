@@ -1,39 +1,27 @@
 import configparser
 import os
-import tempfile
-from dataclasses import dataclass, replace
-from pathlib import Path
-
 import re
+import tempfile
+from dataclasses import asdict, dataclass, fields, replace
+from pathlib import Path
 
 from .transfers import Location
 
 THEMES = ("Blue", "Dracula", "Solarized")
 FOLDER_MODES = ("Stream", "Per file")
 VERIFY_MODES = ("Off", "In transit", "Full")
+# Most streams to use. bbcp finds the best number up to this by itself if both
+# hosts have version 2 of its protocol.
 STREAM_COUNTS = (4, 8, 16, 32, 64)
 LARGE_FILE_MIB = (1, 4, 16, 64, 256)
 NAME_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
-# Indexes of the server form fields, in display order.
-USER_FIELD, HOST_FIELD, PATH_FIELD, NAME_FIELD = range(4)
+# Folders on a server that only it can expand.
+HOME_PATH = re.compile(r"~[A-Za-z0-9_.-]*(/.*)?")
 
 
-def home_directory(user):
-    return "/root" if user == "root" else f"/home/{user}"
+class FieldError(ValueError):
+    """A problem with one field of a form."""
 
-
-def expand_remote_path(user, path):
-    """Expand ~, ~/dir and ~name/dir using the conventional Linux home layout."""
-    if not path.startswith("~"):
-        return path
-    head, separator, rest = path[1:].partition("/")
-    owner = head or user
-    if not owner or not NAME_PART.fullmatch(owner):
-        return path
-    return home_directory(owner) + (separator + rest if rest else "")
-
-
-class ServerFieldError(ValueError):
     def __init__(self, field, message):
         super().__init__(message)
         self.field = field
@@ -42,53 +30,86 @@ class ServerFieldError(ValueError):
 @dataclass(frozen=True)
 class Server:
     name: str
-    endpoint: str
+    host: str
+    user: str = ""
+    port: int | None = None
+    remote: str = ""
+    local: str = ""
+    comment: str = ""
 
     def __post_init__(self):
-        if not self.name.strip() or not Location.parse(self.endpoint).host:
-            raise ValueError("Enter a name and an endpoint such as user@host:/path")
-        if any(not char.isprintable() for char in self.name + self.endpoint):
-            raise ValueError("Server names and endpoints must be printable")
+        for field in ("name", "host", "user", "remote", "local", "comment"):
+            value = getattr(self, field)
+            if any(not char.isprintable() for char in value):
+                raise FieldError(field, "Only printable characters can be used here.")
+        if not self.host:
+            raise FieldError("host", "Enter the server's hostname or IP address.")
+        if "@" in self.host:
+            raise FieldError("host", "Enter only the hostname here. The username has its own field.")
+        if not NAME_PART.fullmatch(self.host):
+            raise FieldError("host", "Use a hostname or IPv4 address.")
+        if self.user and not NAME_PART.fullmatch(self.user):
+            raise FieldError("user", "Use letters, digits, '.', '_' and '-'.")
+        if self.port is not None and not 1 <= self.port <= 65535:
+            raise FieldError("port", "Ports are 1 to 65535.")
+        if self.remote and not self.remote.startswith("/") and not HOME_PATH.fullmatch(self.remote):
+            raise FieldError("remote", "Start with / or ~, or leave this blank.")
+        if self.local and not self.local.startswith(("/", "~")):
+            raise FieldError("local", "Start with / or ~, or leave this blank.")
 
     @property
-    def location(self):
-        return Location.parse(self.endpoint)
+    def login(self):
+        return f"{self.user}@{self.host}" if self.user else self.host
 
     @property
-    def form_values(self):
-        """Return the form fields: username, host, path, display name."""
-        location = self.location
-        user, _, host = location.host.rpartition("@")
-        return [user, host, location.path, self.name]
+    def address(self):
+        return f"{self.login}:{self.port}" if self.port else self.login
 
     @classmethod
     def from_form(cls, values):
-        user, host, path, name = (value.strip() for value in values)
-        if "@" in host and not user:
+        values = {key: value.strip() for key, value in values.items()}
+        if not values["user"] and values["host"].count("@") == 1:
             # Accept user@host typed into the host field.
-            user, _, host = host.rpartition("@")
-        if "@" in user:
-            raise ServerFieldError(USER_FIELD, "Enter only the username here. The server goes in the next field.")
-        if user and not NAME_PART.fullmatch(user):
-            raise ServerFieldError(USER_FIELD, "Usernames can contain letters, digits, '.', '_' and '-'.")
-        if not host:
-            raise ServerFieldError(HOST_FIELD, "Enter the server's hostname or IP address.")
-        if ":" in host:
-            raise ServerFieldError(HOST_FIELD, "Enter only the hostname or IPv4 address. The path goes in the next field.")
-        if not NAME_PART.fullmatch(host):
-            raise ServerFieldError(HOST_FIELD, "Hostnames can contain letters, digits, '.', '_' and '-'.")
-        if not path:
-            raise ServerFieldError(PATH_FIELD, "Enter the remote folder to open, such as /data/incoming.")
-        if path.startswith("~") and not user and path[1:2] in ("", "/"):
-            raise ServerFieldError(USER_FIELD, "Enter a username so ~ can be expanded, or use a full remote path.")
-        path = expand_remote_path(user, path)
-        if not path.startswith("/"):
-            raise ServerFieldError(PATH_FIELD, "Use a full path that starts with / or ~, such as /data or ~/data.")
-        for field, value in ((PATH_FIELD, path), (NAME_FIELD, name)):
-            if not value.isprintable():
-                raise ServerFieldError(field, "Fields can only contain printable characters.")
-        endpoint = f"{user}@{host}:{path}" if user else f"{host}:{path}"
-        return cls(name or host, endpoint)
+            values["user"], values["host"] = values["host"].split("@")
+        port = values["port"]
+        if port and not port.isdecimal():
+            raise FieldError("port", "Enter a number, or leave this blank for SSH's default.")
+        return cls(**{**values, "port": int(port) if port else None, "name": values["name"] or values["host"]})
+
+    @property
+    def form(self):
+        return {field.name: str(getattr(self, field.name) or "") for field in fields(self)}
+
+    @classmethod
+    def from_section(cls, section):
+        if "endpoint" in section:
+            # Versions before 1.7 kept the login and folder in one value.
+            location = Location.parse(section["endpoint"])
+            if not location.host:
+                raise ValueError(f"Invalid endpoint in [{section.name}]")
+            user, _, host = location.host.rpartition("@")
+            return cls(section["name"], host, user, remote=location.path)
+        return cls.from_form({field.name: section.get(field.name, "") for field in fields(cls)})
+
+
+@dataclass(frozen=True)
+class Bookmark:
+    """A pair of folders. `login` is blank if it only has a local one."""
+
+    name: str
+    local: str
+    login: str = ""
+    remote: str = ""
+
+    def __post_init__(self):
+        if not self.name.strip():
+            raise ValueError("Enter a name for the bookmark")
+        if any(not char.isprintable() for char in self.name + self.local + self.login + self.remote):
+            raise ValueError("Bookmarks can only contain printable characters")
+
+    @classmethod
+    def from_section(cls, section):
+        return cls(**{field.name: section.get(field.name, "") for field in fields(cls)})
 
 
 @dataclass(frozen=True)
@@ -97,8 +118,9 @@ class Preferences:
     left_hidden: bool = False
     right_hidden: bool = False
     servers: tuple[Server, ...] = ()
+    bookmarks: tuple[Bookmark, ...] = ()
     queue_visible: bool = True
-    log_visible: bool = True
+    start_at_once: bool = True
     remote_cache: bool = True
     folder_mode: str = "Stream"
     compression: bool = True
@@ -151,16 +173,21 @@ class Config:
             if theme not in THEMES:
                 raise ValueError(f"Unknown theme {theme!r}")
             servers = tuple(
-                Server(parser[section]["name"], parser[section]["endpoint"])
+                Server.from_section(parser[section])
                 for section in parser.sections() if section.startswith("server ")
+            )
+            bookmarks = tuple(
+                Bookmark.from_section(parser[section])
+                for section in parser.sections() if section.startswith("bookmark ")
             )
             self.preferences = Preferences(
                 theme,
                 parser.getboolean("preferences", "left_hidden", fallback=False),
                 parser.getboolean("preferences", "right_hidden", fallback=False),
                 servers,
+                bookmarks,
                 queue_visible=parser.getboolean("preferences", "queue_visible", fallback=True),
-                log_visible=parser.getboolean("preferences", "log_visible", fallback=True),
+                start_at_once=parser.getboolean("preferences", "start_at_once", fallback=True),
                 remote_cache=parser.getboolean("preferences", "remote_cache", fallback=Preferences.remote_cache),
                 folder_mode=choice(parser, "folder_mode", FOLDER_MODES, Preferences.folder_mode),
                 compression=parser.getboolean("preferences", "compression", fallback=Preferences.compression),
@@ -185,7 +212,7 @@ class Config:
             "left_hidden": str(preferences.left_hidden).lower(),
             "right_hidden": str(preferences.right_hidden).lower(),
             "queue_visible": str(preferences.queue_visible).lower(),
-            "log_visible": str(preferences.log_visible).lower(),
+            "start_at_once": str(preferences.start_at_once).lower(),
             "remote_cache": str(preferences.remote_cache).lower(),
             "folder_mode": preferences.folder_mode,
             "compression": str(preferences.compression).lower(),
@@ -194,7 +221,9 @@ class Config:
             "large_file_mib": str(preferences.large_file_mib),
         }
         for index, server in enumerate(preferences.servers, 1):
-            parser[f"server {index}"] = {"name": server.name, "endpoint": server.endpoint}
+            parser[f"server {index}"] = server.form
+        for index, bookmark in enumerate(preferences.bookmarks, 1):
+            parser[f"bookmark {index}"] = asdict(bookmark)
 
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(

@@ -2,24 +2,92 @@ import os
 import platform
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
+import threading
+from contextlib import suppress
 from pathlib import Path
 
 SSH_OPTIONS = [
-    "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=5",
+    "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=10",
 ]
 VERSION = re.compile(r"\d{2}\.\d{2}\.\d{2}\.\d{2}(?:\.\d+)*")
 ARCHITECTURES = {"amd64": "x86_64", "arm64": "aarch64"}
 
 
+class SharedConnections:
+    """One ssh connection per host, shared by every command the app runs there.
+
+    Logging in takes several round trips, which is most of the wait on a
+    distant server. Commands that find no shared connection make their own.
+    """
+
+    def __init__(self):
+        self.directory = None
+        self.hosts = set()
+        self.ports = {}
+        self.lock = threading.Lock()
+
+    def options(self, host):
+        options = list(SSH_OPTIONS)
+        if self.ports.get(host):
+            options.append(f"-oPort={self.ports[host]}")
+        if self.directory:
+            options.append(f"-oControlPath={self.directory}/%C")
+        return options
+
+    def open(self, host):
+        """Log in to a host, unless that has been done already.
+
+        Raises OSError with the reason if it fails. Unused connections close
+        after ten minutes, so this comes before any command a user waits for.
+        """
+        with self.lock:
+            if self.directory is None:
+                # Short, because socket paths are limited to about 100 bytes.
+                self.directory = tempfile.mkdtemp(prefix="bbcptui-", dir="/tmp")
+        # The connection stays in the background and would keep a pipe open.
+        with tempfile.TemporaryFile() as errors:
+            options = self.options(host)
+            if subprocess.run(["ssh", *options, "-O", "check", host], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+                return
+            try:
+                result = subprocess.run(
+                    ["ssh", "-x", "-a", *options, "-oControlMaster=yes", "-oControlPersist=600",
+                     "-oServerAliveInterval=15", "-f", "-N", host],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors, timeout=30,
+                )
+            except subprocess.TimeoutExpired as error:
+                raise OSError(f"{host} did not answer within 30 seconds") from error
+            if result.returncode:
+                errors.seek(0)
+                lines = os.fsdecode(errors.read()).strip().splitlines()
+                raise OSError(lines[-1] if lines else f"ssh exited with code {result.returncode}")
+        self.hosts.add(host)
+
+    def close(self, host=None):
+        for name in [host] if host else list(self.hosts):
+            self.hosts.discard(name)
+            with suppress(OSError, subprocess.SubprocessError):
+                subprocess.run(["ssh", *self.options(name), "-O", "exit", name], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        if host is None and self.directory:
+            shutil.rmtree(self.directory, ignore_errors=True)
+            self.directory = None
+
+
+CONNECTIONS = SharedConnections()
+
+
 def ssh_command(host, script):
-    return ["ssh", *SSH_OPTIONS, host, "sh -c " + shlex.quote(script)]
+    return ["ssh", *CONNECTIONS.options(host), host, "sh -c " + shlex.quote(script)]
 
 
 def bbcp_ssh(host, executable):
     login = ("-l", "%U") if "@" in host else ()
-    return " ".join(("ssh", "-x", "-a", *SSH_OPTIONS, "%4", "%I", *login, "%H", executable))
+    return " ".join(("ssh", "-x", "-a", *CONNECTIONS.options(host), "%4", "%I", *login, "%H", executable))
 
 
 def output_text(result):
@@ -55,6 +123,8 @@ class RemoteBBCP:
         self.allow_install = allow_install
         self.ready = {}
         self.errors = {}
+        # Hosts being checked in the background. Their jobs wait.
+        self.checking = set()
         self.version = None
 
     def executable(self, host):
@@ -142,7 +212,7 @@ fi
                 batch = f"put {sftp_quote(str(upload))} {sftp_quote(candidate)}\n"
                 try:
                     result = subprocess.run(
-                        ["sftp", *SSH_OPTIONS, "-b", "-", host], input=os.fsencode(batch),
+                        ["sftp", *CONNECTIONS.options(host), "-b", "-", host], input=os.fsencode(batch),
                         capture_output=True, timeout=45,
                     )
                 except subprocess.TimeoutExpired as error:

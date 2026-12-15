@@ -34,6 +34,21 @@ def window(*inner):
 
 SERVER = box(4, 3, 16, 5, BLUE) + box(4, 9.5, 16, 5, BLUE) + box(4, 16, 16, 5, BLUE) + "".join(
     shape("circle", cx=7, cy=y, r=1.1, fill="#b9f0c0") for y in (5.5, 12, 18.5))
+FOLDER = "M2 6.500A1.500 1.500 0 0 1 3.500 5H9l2 2.500h9.500A1.500 1.500 0 0 1 22 9v9.500a1.500 1.500 0 0 1-1.500 1.500h-17A1.500 1.500 0 0 1 2 18.500z"
+STAR = "M12 3l2.700 5.800 6.300.800-4.600 4.400 1.200 6.300L12 17.200 6.400 20.300l1.200-6.300L3 9.600l6.300-.800z"
+BIN = line("M4 6.500h16M9.500 6V4h5v2", RED) + solid("M5.500 8.500h13l-1 11.200a1.500 1.500 0 0 1-1.500 1.300H8a1.500 1.500 0 0 1-1.500-1.300z", RED)
+
+
+def circle(x, y, radius, color):
+    return shape("circle", cx=x, cy=y, r=radius, fill=color)
+
+
+def badge(mark, color):
+    """A small sign in the lower right corner."""
+    return circle(17, 17, 6, color) + line(mark, "#ffffff", 2)
+
+
+PLUS = badge("M17 14v6M14 17h6", GREEN)
 UP, DOWN = "M12 20V6M6 12l6-6 6 6", "M12 4v14M6 12l6 6 6-6"
 ICONS = {
     "app": box(1, 1, 22, 22, "#1f3b57", 5) + line("M8 17V7M4.5 10.5L8 7l3.500 3.500", "#7fd18b", 2.2)
@@ -51,12 +66,33 @@ ICONS = {
     "filter": solid("M3 4h18l-7 8.500V20l-4-2v-5.500z", AMBER),
     "compare": box(3, 4, 8, 16, BLUE) + box(13, 4, 8, 16, GREEN) + line("M5 9h4M5 13h4M15 9h4", "#ffffff", 1.6),
     "sync": line("M5 9h13M14.500 5L18.500 9l-4 4", BLUE, 2.2) + line("M19 16H6M9.500 12.500L5.500 16l4 4", GREEN, 2.2),
-    "upload": line(UP, GREEN, 3),
+    "upload": line(UP, BLUE, 3),
     "download": line(DOWN, BLUE, 3),
-    "folder": solid("M2 6.500A1.500 1.500 0 0 1 3.500 5H9l2 2.500h9.500A1.500 1.500 0 0 1 22 9v9.500a1.500 1.500 0 0 1-1.500 1.500h-17A1.500 1.500 0 0 1 2 18.500z", AMBER),
+    "enqueue_upload": line(UP, GREEN, 3),
+    "enqueue_download": line(DOWN, GREEN, 3),
+    "folder": solid(FOLDER, AMBER),
+    "make_folder": solid(FOLDER, AMBER) + PLUS,
     "file": solid("M5 2h9l5 5v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z", "#cfd8df") + solid("M14 2l5 5h-5z", GRAY),
     "link": solid("M5 2h9l5 5v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z", "#cfd8df") + line("M8 17l6-6M9.500 11H14v4.500", BLUE, 2),
-    "bookmark": solid("M12 3l2.700 5.800 6.300.800-4.600 4.400 1.200 6.300L12 17.200 6.400 20.300l1.200-6.300L3 9.600l6.300-.800z", AMBER),
+    "bookmark": solid(STAR, AMBER),
+    "add_bookmark": solid(STAR, AMBER) + PLUS,
+    "save_site": SERVER + PLUS,
+    "view": shape("circle", cx=10, cy=10, r=6, fill=LIGHT, stroke=BLUE, stroke_width=2.4) + line("M14.800 14.800L20.500 20.500", BLUE, 3.2),
+    "delete": BIN + line("M10 11.500v6.500M14 11.500v6.500", "#ffffff", 1.4),
+    "remove": circle(12, 12, 9, RED) + line("M7.500 12h9", "#ffffff", 2.4),
+    "rename": solid("M4 20l1.200-5L16 4.200a1.700 1.700 0 0 1 2.400 0l1.400 1.400a1.700 1.700 0 0 1 0 2.400L9 18.800z", AMBER)
+              + solid("M4 20l1.200-5L9 18.800z", GRAY),
+    "copy": box(4, 3, 12, 14, GRAY) + box(8, 7, 12, 14, BLUE) + line("M11 11.500h6M11 14.500h6M11 17.500h3.500", "#ffffff", 1.4),
+    "permissions": line("M8 11V8a4 4 0 0 1 8 0v3", GRAY, 2.4) + box(5, 10.5, 14, 10.5, AMBER, 2) + circle(12, 15, 1.5, "#ffffff")
+                   + line("M12 15.500v2", "#ffffff", 1.6),
+    "settings": line("M4 7h16M4 12h16M4 17h16", GRAY, 2) + circle(9, 7, 2.6, BLUE) + circle(15.5, 12, 2.6, BLUE)
+                + circle(7.5, 17, 2.6, BLUE),
+    "quickconnect": window(box(5, 6, 14, 3, BLUE, .8)),
+    "hidden": solid("M1.500 12C4 7.500 7.700 5.200 12 5.200S20 7.500 22.500 12C20 16.500 16.300 18.800 12 18.800S4 16.500 1.500 12z", GRAY)
+              + circle(12, 12, 4.4, LIGHT) + circle(12, 12, 2.3, BLUE),
+    "quit": line("M7 6.500a7.500 7.500 0 1 0 10 0M12 3v8", RED, 2.6),
+    "info": circle(12, 12, 9.5, BLUE) + circle(12, 7.5, 1.4, "#ffffff") + line("M12 11.500v5.500", "#ffffff", 2.4),
+    "priority": box(4, 14, 4, 6, GRAY, 1) + box(10, 9, 4, 11, AMBER, 1) + box(16, 4, 4, 16, GREEN, 1),
     "computer": box(3, 4, 18, 12, BLUE) + box(5, 6, 14, 8, LIGHT, .5) + box(8, 18, 8, 2, GRAY, 1),
 }
 

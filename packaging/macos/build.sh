@@ -69,5 +69,23 @@ cp -R "$app" dist/
 ln -s /Applications "$work/image/Applications"
 image=dist/bbcp-$version-$machine.dmg
 rm -f "$image"
-hdiutil create -quiet -volname "bbcp $version" -srcfolder "$work/image" -format UDZO "$image"
+# Give the disk the icon. That takes a file and a flag on the mounted disk, so
+# the compressed image is made from a writable one.
+cp "$work/bbcp.icns" "$work/image/.VolumeIcon.icns"
+hdiutil create -quiet -volname "bbcp $version" -srcfolder "$work/image" -format UDRW "$work/bbcp.dmg"
+mkdir "$work/mounted"
+hdiutil attach -quiet -nobrowse -mountpoint "$work/mounted" "$work/bbcp.dmg"
+xattr -wx com.apple.FinderInfo \
+    "0000000000000000040000000000000000000000000000000000000000000000" "$work/mounted"
+hdiutil detach -quiet "$work/mounted"
+hdiutil convert -quiet -format UDZO -o "$image" "$work/bbcp.dmg"
+# The file's own icon is kept beside its contents. Copies on a Mac have it, but
+# downloads from the web do not.
+osascript -l JavaScript - "$work/bbcp.icns" "$PWD/$image" <<'SCRIPT'
+ObjC.import("AppKit")
+function run([icon, file]) {
+    const image = $.NSImage.alloc.initWithContentsOfFile(icon)
+    if (!$.NSWorkspace.sharedWorkspace.setIconForFileOptions(image, file, 0)) throw new Error("could not set the icon")
+}
+SCRIPT
 du -sh dist/bbcp.app "$image"

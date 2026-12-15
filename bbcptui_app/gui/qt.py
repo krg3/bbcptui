@@ -360,18 +360,18 @@ class QueueList(QtWidgets.QTreeWidget):
         if self.tab == QUEUED:
             menu.addAction(self.main.actions["process"])
             menu.addSeparator()
-            priorities = menu.addMenu("Set Priority")
+            priorities = menu.addMenu(icon("priority"), "Set Priority")
             priorities.setEnabled(bool(items))
             for value, name in reversed(common.PRIORITIES.items()):
                 priorities.addAction(name, functools.partial(presenter.prioritize, items, value))
         else:
-            again = menu.addAction("Reset and Requeue" if self.tab == common.FAILED else "Transfer Again",
+            again = menu.addAction(icon("refresh"), "Reset and Requeue" if self.tab == common.FAILED else "Transfer Again",
                                    functools.partial(presenter.retry, items))
             again.setEnabled(bool(items))
-        menu.addAction("Details", self.details).setEnabled(len(items) == 1)
+        menu.addAction(icon("view"), "Details", self.details).setEnabled(len(items) == 1)
         menu.addSeparator()
-        menu.addAction("Remove Selected", functools.partial(presenter.remove_transfers, items)).setEnabled(bool(items))
-        menu.addAction("Remove All", lambda: presenter.remove_transfers([row.item for row in self.rows])).setEnabled(
+        menu.addAction(icon("remove"), "Remove Selected", functools.partial(presenter.remove_transfers, items)).setEnabled(bool(items))
+        menu.addAction(icon("delete"), "Remove All", lambda: presenter.remove_transfers([row.item for row in self.rows])).setEnabled(
             bool(self.rows))
         menu.exec(self.viewport().mapToGlobal(point))
 
@@ -784,6 +784,7 @@ class MainWindow(QtWidgets.QMainWindow):
         label = "Upload" if self.presenter.side == LOCAL else "Download"
         self.actions["transfer"].setText(label)
         self.actions["transfer"].setIcon(icon(label.lower()))
+        self.actions["enqueue"].setIcon(icon(f"enqueue_{label.lower()}"))
         for name, part in self.parts.items():
             part.setVisible(self.presenter.checked(name))
 

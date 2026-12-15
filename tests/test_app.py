@@ -254,7 +254,7 @@ class Graphical(Files):
         self.assertLessEqual(used - {None}, set(ACTIONS))
         for name, action in ACTIONS.items():
             self.assertTrue(name.startswith("show_") or hasattr(Presenter, f"do_{name}"), name)
-            self.assertTrue(not action.icon or action.icon in ICONS, name)
+            self.assertIn(action.icon, ICONS, name)
             self.main.enabled(name), self.main.checked(name)
 
     def test_the_toolkit_follows_the_desktop(self):

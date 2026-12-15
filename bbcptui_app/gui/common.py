@@ -26,6 +26,8 @@ QUEUED, FAILED, SUCCEEDED = range(3)
 
 @dataclass(frozen=True)
 class Action:
+    """A menu entry. All have an icon, because menus align those that do apart."""
+
     label: str
     shortcut: str = ""
     icon: str = ""
@@ -35,11 +37,11 @@ class Action:
 # Shortcuts are FileZilla's where it has one. Ctrl is Command on a Mac.
 ACTIONS = {
     "sites": Action("Site Manager…", "Ctrl+S", "sites"),
-    "save_site": Action("Add Current Connection to Site Manager…"),
-    "quit": Action("Quit", "Ctrl+Q"),
-    "settings": Action("Settings…"),
+    "save_site": Action("Add Current Connection to Site Manager…", icon="save_site"),
+    "quit": Action("Quit", "Ctrl+Q", "quit"),
+    "settings": Action("Settings…", icon="settings"),
     "refresh": Action("Refresh", "F5", "refresh"),
-    "show_quickconnect": Action("Quickconnect Bar", toggle=True),
+    "show_quickconnect": Action("Quickconnect Bar", icon="quickconnect", toggle=True),
     "show_log": Action("Message Log", icon="log", toggle=True),
     "show_local_tree": Action("Local Directory Tree", icon="local_tree", toggle=True),
     "show_remote_tree": Action("Remote Directory Tree", icon="remote_tree", toggle=True),
@@ -47,22 +49,22 @@ ACTIONS = {
     "filter": Action("Filename Filter…", "Ctrl+I", "filter", toggle=True),
     "compare": Action("Directory Comparison", "Ctrl+O", "compare", toggle=True),
     "sync": Action("Synchronized Browsing", "Ctrl+Y", "sync", toggle=True),
-    "hidden": Action("Show Hidden Files", "Ctrl+H", toggle=True),
+    "hidden": Action("Show Hidden Files", "Ctrl+H", "hidden", toggle=True),
     "process": Action("Process Queue", "Ctrl+P", "process", toggle=True),
     "cancel": Action("Cancel Current Transfer", "Ctrl+.", "cancel"),
-    "transfer": Action("Transfer Selected Files", "Ctrl+T"),
-    "enqueue": Action("Add Files to Queue", "Ctrl+Shift+T"),
+    "transfer": Action("Transfer Selected Files", "Ctrl+T", "upload"),
+    "enqueue": Action("Add Files to Queue", "Ctrl+Shift+T", "enqueue_upload"),
     "disconnect": Action("Disconnect", "Ctrl+D", "disconnect"),
     "reconnect": Action("Reconnect", "Ctrl+R", "reconnect"),
-    "add_bookmark": Action("Add Bookmark…", "Ctrl+B", "bookmark"),
-    "manage_bookmarks": Action("Manage Bookmarks…"),
-    "view": Action("View"),
-    "copy_address": Action("Copy Address"),
-    "make_folder": Action("Create Directory…"),
-    "delete": Action("Delete", "Del"),
-    "rename": Action("Rename…", "F2"),
-    "permissions": Action("File Permissions…"),
-    "about": Action("About bbcp"),
+    "add_bookmark": Action("Add Bookmark…", "Ctrl+B", "add_bookmark"),
+    "manage_bookmarks": Action("Manage Bookmarks…", icon="bookmark"),
+    "view": Action("View", icon="view"),
+    "copy_address": Action("Copy Address", icon="copy"),
+    "make_folder": Action("Create Directory…", icon="make_folder"),
+    "delete": Action("Delete", "Del", "delete"),
+    "rename": Action("Rename…", "F2", "rename"),
+    "permissions": Action("File Permissions…", icon="permissions"),
+    "about": Action("About bbcp", icon="info"),
 }
 # None is a separator. The window adds the bookmarks to their menu.
 MENUS = (

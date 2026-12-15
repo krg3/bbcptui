@@ -57,7 +57,7 @@ SITES AND SECURITY
 
 Connections use ssh, with your own keys, configuration, and known hosts. Connect once with ssh in a terminal if a server is new to you. Passwords are not supported.
 
-Servers need GNU find for browsing. If a server has no bbcp and is a similar Linux system, the app installs a copy as ~/.bbcp. It never replaces one that is there.
+Servers need GNU find for browsing. If a Linux server has no bbcp, the app uploads one as ~/.bbcp. It never replaces one that is there. Run "make remote-bbcp" once to build the programs it uploads.
 
 File contents travel directly between the two bbcp programs. They are encrypted if both have version 2 of the protocol. The log warns about copies that are not.
 

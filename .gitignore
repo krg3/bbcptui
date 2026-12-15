@@ -2,6 +2,7 @@ __pycache__/
 /vendor/bbcp/bin/
 /vendor/bbcp/obj/
 /dist/
+/remote-bbcp/
 /src/
 /pkg/
 /*.pkg.tar.*

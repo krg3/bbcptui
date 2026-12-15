@@ -8,9 +8,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from bbcptui_app import remote
 from bbcptui_app.history import History, Record
 from bbcptui_app.panel import Panel, format_size
 from bbcptui_app.preferences import Bookmark, Config, FieldError, Server
@@ -128,6 +130,21 @@ class Transfers(Files):
         again = history.view(True)[0].transfer()
         self.assertEqual((again.source, again.directory, again.names), (job.source, job.directory, job.names))
         self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+
+
+class RemoteBuilds(Files):
+    def test_the_build_matches_the_server(self):
+        (self.folder / "linux-x86_64").touch()
+        with mock.patch.object(remote, "REMOTE_BUILDS", self.folder), \
+                mock.patch("platform.system", return_value="Darwin"), mock.patch("platform.machine", return_value="arm64"):
+            finder = remote.RemoteBBCP("/local/bbcp")
+            self.assertEqual(finder.build_for("Linux", "amd64"), self.folder / "linux-x86_64")
+            # A Mac program must never be sent to a Linux server.
+            for system in ("Linux", "FreeBSD"):
+                with self.assertRaises(OSError):
+                    finder.build_for(system, "arm64")
+            with mock.patch("platform.system", return_value="Linux"):
+                self.assertEqual(finder.build_for("Linux", "aarch64"), Path("/local/bbcp"))
 
 
 class Text(unittest.TestCase):

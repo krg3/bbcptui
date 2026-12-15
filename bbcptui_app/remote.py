@@ -14,6 +14,12 @@ SSH_OPTIONS = [
 ]
 VERSION = re.compile(r"\d{2}\.\d{2}\.\d{2}\.\d{2}(?:\.\d+)*")
 ARCHITECTURES = {"amd64": "x86_64", "arm64": "aarch64"}
+# Static builds that run on any Linux server, from `make remote-bbcp`.
+REMOTE_BUILDS = Path(__file__).resolve().parent.parent / "remote-bbcp"
+
+
+def architecture(machine):
+    return ARCHITECTURES.get(machine, machine)
 
 
 class SharedConnections:
@@ -189,14 +195,20 @@ fi
         if not self.allow_install:
             raise OSError("No compatible bbcp found; remote installation is disabled")
         _, system, machine = response
-        local_machine = platform.machine()
-        if (system != "Linux" or platform.system() != system or
-                ARCHITECTURES.get(machine, machine) != ARCHITECTURES.get(local_machine, local_machine)):
-            raise OSError(f"Install a compatible bbcp on the remote host ({system} {machine})")
-        self.install(host, protocol)
-        return "~/.bbcp", "Installed ~/.bbcp"
+        self.install(host, protocol, self.build_for(system, machine))
+        return "~/.bbcp", "Installed bbcp as ~/.bbcp"
 
-    def install(self, host, protocol):
+    def build_for(self, system, machine):
+        """Find an executable for a server, which can differ from this computer."""
+        build = REMOTE_BUILDS / f"{system.lower()}-{architecture(machine)}"
+        if build.is_file():
+            return build
+        if system == "Linux" == platform.system() and architecture(machine) == architecture(platform.machine()):
+            return Path(self.binary)
+        hint = " Run “make remote-bbcp” here to build one." if system == "Linux" else ""
+        raise OSError(f"It has no bbcp, and there is no build here for {system} {machine}.{hint}")
+
+    def install(self, host, protocol, build):
         stage = run_ssh(
             host, 'cd "$HOME" && dir=$(mktemp -d .bbcp-install.XXXXXXXXXX) && printf "%s/%s\\n" "$PWD" "$dir"',
         )
@@ -208,12 +220,12 @@ fi
         try:
             with tempfile.TemporaryDirectory() as local_stage:
                 upload = Path(local_stage) / "bbcp"
-                upload.symlink_to(self.binary)
+                upload.symlink_to(build)
                 batch = f"put {sftp_quote(str(upload))} {sftp_quote(candidate)}\n"
                 try:
                     result = subprocess.run(
                         ["sftp", *CONNECTIONS.options(host), "-b", "-", host], input=os.fsencode(batch),
-                        capture_output=True, timeout=45,
+                        capture_output=True, timeout=180,
                     )
                 except subprocess.TimeoutExpired as error:
                     raise OSError("SFTP upload timed out") from error

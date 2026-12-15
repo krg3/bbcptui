@@ -70,7 +70,9 @@ Files that the other side already has are not copied, and the app says so. It ne
 
 Connections use `ssh` with your own keys and configuration. Passwords are not supported, and the server must already be a known host, so connect once from a terminal first. The app logs in once per server and shares that connection, which keeps browsing quick on distant servers. Server folders open in the background, and listings are reused for five minutes. **Ctrl+R** reads them again.
 
-Servers need GNU `find` for browsing. On connection, the app looks for `~/.bbcp` and then for `bbcp` on the PATH, and checks its version. If there is neither, and the server has the same system and processor type as your Linux computer, it installs your local copy as `~/.bbcp`. It never replaces a file that is there. Use `--no-remote-install` to only check.
+Servers need GNU `find` for browsing. On connection, the app looks for `~/.bbcp` and then for `bbcp` on the PATH, and checks its version. If there is neither, it uploads one as `~/.bbcp`. It never replaces a file that is there. Use `--no-remote-install` to only check.
+
+The uploaded program has to match the server. Run `make remote-bbcp` once to build it for Linux on x86_64 and ARM. This needs [rustup](https://rustup.rs) and [zig](https://ziglang.org), and the results run on any distribution. Without them, the app can only upload its own bbcp, from a Linux computer to a server with the same type of processor.
 
 File contents travel over bbcp's own connections, not through ssh. They are encrypted if both sides have protocol 2 from [bbcp-rs](bbcp-rs/README.md). The server must be reachable by its SSH host name on the port that bbcp chooses, normally 5031 to 5039.
 

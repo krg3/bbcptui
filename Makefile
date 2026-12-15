@@ -20,6 +20,11 @@ install: bbcp
 	install -m644 vendor/bbcp/src/NetLogger.h "$(DESTDIR)$(DOCDIR)/NetLogger.h"
 	ln -sfn ../lib/bbcptui/bbcptui "$(DESTDIR)$(PREFIX)/bin/bbcptui"
 
+# Static Linux builds that the app uploads to servers without bbcp.
+.PHONY: remote-bbcp
+remote-bbcp:
+	bbcp-rs/build-static.sh remote-bbcp
+
 clean:
 	$(MAKE) -C vendor/bbcp/src clean
 

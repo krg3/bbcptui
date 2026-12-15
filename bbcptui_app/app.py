@@ -1,26 +1,20 @@
 """The main window: local files, server files, and transfers."""
 
 import curses
-import os
-import posixpath
-import re
-import shlex
 import textwrap
 import time
-from collections import deque
 
 from . import sites
-from .directory_cache import DirectoryCache
+from .core import LOCAL, REMOTE, TRANSFER_OPTIONS, Core, format_time, reason, time_left
 from .help import HELP
 from .history import Record
-from .panel import Panel, count, format_date, format_size
-from .preferences import FOLDER_MODES, LARGE_FILE_MIB, STREAM_COUNTS, THEMES, VERIFY_MODES, Bookmark, Server
-from .remote import CONNECTIONS
-from .tasks import ERRORS, Tasks
+from .panel import count, format_date, format_size
+from .preferences import THEMES
+from .tasks import ERRORS
 from .transfers import Location, Transfer
 from .ui import BACKSPACE, DELETE, ENTER, ESC, LineEdit, Screen, clamp, first_row, fit, fit_path, navigate, text_width
 
-LOCAL, REMOTE, TRANSFERS = range(3)
+TRANSFERS = 2
 QUEUE, FAILED, COMPLETED, LOG = range(4)
 TABS = ("Queue", "Failed", "Completed", "Log")
 SIZE_WIDTH, DATE_WIDTH = 10, 12
@@ -33,317 +27,49 @@ FUNCTION_KEYS = (
 # Laptops often give the function keys another job, so digits work too.
 DIGITS = {str(number % 10): key for number, (_, key) in enumerate(FUNCTION_KEYS, 1)}
 OPTIONS = (
-    ("start_at_once", (True, False), "New copies",
-     {True: "Start at once", False: "Wait for F9"}, {}),
-    ("folder_mode", FOLDER_MODES, "Folders", {},
-     {"Stream": "Small files as one tar archive, large ones by bbcp",
-      "Per file": "bbcp sends every file, with progress for the whole folder"}),
-    ("large_file_mib", LARGE_FILE_MIB, "Large files", {size: f"Over {size} MiB" for size in LARGE_FILE_MIB},
-     {size: "In Stream mode, these are sent by bbcp" for size in LARGE_FILE_MIB}),
-    ("compression", (True, False), "Compression", {True: "On", False: "Off"}, {}),
-    ("verify", VERIFY_MODES, "Verify", {},
-     {"Off": "No checks", "In transit": "Detect damage on the way",
-      "Full": "Also compare SHA-256 on both hosts afterwards"}),
-    ("streams", STREAM_COUNTS, "Streams", {size: f"Up to {size}" for size in STREAM_COUNTS}, {}),
-    ("remote_cache", (True, False), "Folder cache", {True: "On", False: "Off"},
-     {True: "Reuse server listings for five minutes", False: "Always ask the server"}),
+    ("start_at_once", (True, False), "New copies", {True: "Start at once", False: "Wait for F9"}, {}),
+    *TRANSFER_OPTIONS,
     ("theme", THEMES, "Theme", {}, {}),
 )
 
 
-def format_time(seconds):
-    seconds = int(seconds)
-    if seconds < 60:
-        return f"{seconds}s"
-    if seconds < 3600:
-        return f"{seconds // 60}m {seconds % 60:02}s"
-    return f"{seconds // 3600}h {seconds % 3600 // 60:02}m"
-
-
-def time_left(job):
-    if not job.fraction or job.fraction >= 1:
-        return ""
-    if job.size and job.speed:
-        return format_time(job.size * (1 - job.fraction) / job.speed)
-    elapsed = time.time() - job.started
-    return format_time(elapsed * (1 - job.fraction) / job.fraction) if elapsed > 3 else ""
-
-
-def reason(record):
-    """The line of a failed transfer's output that says the most."""
-    lines = [line.strip() for line in record.output.splitlines()[1:]
-             if line.strip() and not line.startswith(("Directory progress", "Stream progress", "File "))
-             and " done; " not in line]
-    errors = [line for line in lines if not re.match(r"bbcp: (Copying|Indexing|Creating|Warning)", line)]
-    return (errors or lines or [record.state])[0].removeprefix("bbcp: ")
-
-
-class App:
+class App(Core):
     def __init__(self, window, left, right, queue, config, history, mouse_enabled=True):
-        self.ui = Screen(window, config.preferences.theme, mouse_enabled)
-        self.ui.background = self.background
-        self.config = config
-        self.queue = queue
-        self.queue.enabled = config.preferences.start_at_once
-        self.queue.on_finish = self.job_finished
-        self.history = history
-        self.tasks = Tasks()
-        self.cache = DirectoryCache(config.preferences.remote_cache)
-        self.panels = [
-            Panel(None, hidden=config.preferences.left_hidden),
-            Panel(None, hidden=config.preferences.right_hidden),
-        ]
-        self.site = None
-        self.focus = LOCAL
-        self.last_pane = LOCAL
+        self.status, self.status_style = "", "panel"
+        self.focus = self.last_pane = LOCAL
         self.tab = QUEUE
         self.positions = [0, 0, 0, 0]
         self.offsets = [0, 0, 0, 0]
         self.filtering = None
-        self.messages = deque(maxlen=300)
-        self.status, self.status_style = "", "panel"
         self.page = 10
-        for problem in (config.error, history.error):
-            if problem:
-                self.say(problem, "bad")
-        self.load(LOCAL, left)
-        if right and right.host:
-            self.connect(self.site_for(right.host), right.path)
-        elif right:
-            # A local folder on the right makes this a local file manager.
-            self.load(REMOTE, right)
-
-    # Messages
+        super().__init__(queue, config, history)
+        self.ui = Screen(window, config.preferences.theme, mouse_enabled)
+        self.ui.background = self.background
+        self.open_first(left, right)
 
     def say(self, text, style="panel"):
+        super().say(text, style)
+        if style == "command":
+            # The log has it, and the line at the bottom is for results.
+            return
         self.status, self.status_style = text, style
-        self.messages.append((time.strftime("%H:%M:%S"), text, style))
 
-    def fail(self, error):
-        self.say(str(error) or type(error).__name__, "bad")
-
-    # Connections and listings
-
-    def site_for(self, login):
-        """The saved site with this login, or a temporary one."""
-        for server in self.config.preferences.servers:
-            if server.login == login:
-                return server
-        user, _, host = login.rpartition("@")
-        return Server(host, host, user)
-
-    def connect(self, server, folder=None):
-        panel, login = self.panels[REMOTE], server.login
-        folder = folder or server.remote or "~"
-        CONNECTIONS.ports[login] = server.port
-        panel.request += 1
-        request = panel.request
-        panel.show(None, [])
-        servers = self.config.preferences.servers
-        if server in servers:
-            # Stays selected in the list if the connection fails.
-            panel.index = servers.index(server)
-        panel.busy = f"Connecting to {server.address}"
-        self.site = server
-        self.focus = self.last_pane = REMOTE
-        self.say(f"Connecting to {server.address}…")
-
-        def work():
-            CONNECTIONS.open(login)
-            path = folder
-            if path.startswith("~"):
-                home, _, rest = path.partition("/")
-                # Only the server knows where home folders are. The pattern for
-                # folders allows no shell characters in the first part.
-                script = f"cd {home} && pwd" if not rest else f"cd {home} && cd -- {shlex.quote('./' + rest)} && pwd"
-                path = os.fsdecode(Location("/", login).run(script)).rstrip("\n")
-            location = Location(posixpath.normpath(path), login)
-            return location, location.list_entries()
-
-        def done(result):
-            if panel.request != request:
-                return
-            location, entries = result
-            self.cache.put(location, entries)
-            panel.show(location, entries)
-            self.say(f"Connected to {server.name}.", "good")
-            self.check_bbcp(login)
-
-        def failed(error):
-            if panel.request == request:
-                panel.busy, panel.problem = "", str(error)
-                self.fail(f"Could not connect to {server.address}: {error}")
-
-        self.tasks.start(work, done, failed)
-
-    def check_bbcp(self, login, refresh=False):
-        """Find or install bbcp on a server. Copies wait until this is done."""
-        remote = self.queue.remote
-        if login in remote.checking or (login in remote.ready and not refresh):
-            return
-        remote.checking.add(login)
-
-        def done(status):
-            remote.checking.discard(login)
-            self.say(f"{login}: {status}", "good")
-
-        def failed(error):
-            remote.checking.discard(login)
-            self.say(f"Copying is not possible with {login}: {error}", "bad")
-
-        self.tasks.start(lambda: remote.check(login, refresh), done, failed)
-
-    def disconnect(self):
-        panel = self.panels[REMOTE]
-        if not self.site:
-            self.say("Not connected.")
-            return
-        login = self.site.login
-        if any(login in (job.source.host, job.directory.host) for job in self.queue.jobs):
-            self.say("This server still has copies in the queue.", "bad")
-            return
-        panel.request += 1
-        panel.show(None, [])
-        self.cache.set_enabled(False)
-        self.cache.set_enabled(self.config.preferences.remote_cache)
-        self.tasks.start(lambda: CONNECTIONS.close(login), lambda _: None, self.fail)
-        self.queue.remote.ready.pop(login, None)
-        self.say(f"Disconnected from {self.site.name}.")
-        self.site = None
-
-    def load(self, side, location, preferred=None, refresh=False):
-        """Show a folder. Server folders arrive later, without blocking."""
-        panel = self.panels[side]
-        panel.request += 1
-        request = panel.request
-        if not location.host:
-            entries = location.list_entries()
-            panel.show(location, entries, preferred)
-            return
-        cached = None if refresh else self.cache.get(location)
-        if cached is not None:
-            panel.show(location, cached, preferred, cached=True)
-            return
-        panel.leaving = location != panel.location
-        panel.busy = f"Opening {location.path}" if panel.leaving else "Refreshing"
-
-        def done(entries):
-            self.cache.put(location, entries)
-            if panel.request == request:
-                panel.show(location, entries, preferred)
-
-        def failed(error):
-            if panel.request == request:
-                panel.busy, panel.leaving = "", False
-                self.fail(error)
-
-        def work():
-            CONNECTIONS.open(location.host)
-            return location.list_entries()
-
-        self.tasks.start(work, done, failed)
-
-    def refresh(self, sides=(LOCAL, REMOTE)):
-        for side in sides:
-            panel = self.panels[side]
-            if panel.location:
-                try:
-                    self.load(side, panel.location, refresh=True)
-                except ERRORS as error:
-                    self.fail(error)
-
-    def go_to(self, side, value):
-        panel = self.panels[side]
-        location = Location.parse(value, panel.location)
-        if location.host and (not self.site or location.host != self.site.login):
-            self.connect(self.site_for(location.host), location.path)
-        elif location.host:
-            self.load(REMOTE, location)
-            self.focus = self.last_pane = REMOTE
-        else:
-            self.load(LOCAL if self.site else side, location)
-
-    def open_place(self, place):
-        """Open a site or bookmark from a list."""
-        if place is None:
-            return
-        login = place.login
-        if place.local:
-            try:
-                self.load(LOCAL, Location.parse(place.local))
-            except ERRORS as error:
-                # The server is still worth opening without it.
-                self.fail(error)
-        if isinstance(place, Server):
-            self.connect(place)
-        elif login and self.site and login == self.site.login and self.panels[REMOTE].location:
-            self.load(REMOTE, Location(place.remote, login))
-        elif login:
-            self.connect(self.site_for(login), place.remote)
+    def entered(self, side):
+        self.focus = self.last_pane = side
 
     def bookmark_here(self):
-        """Save the two open folders. Returns whether that was done."""
-        local, remote = (panel.location for panel in self.panels)
-        remote = remote if remote and remote.host else None
-        suggestion = posixpath.basename((remote or local).path) or "/"
-        name = self.ui.ask("New bookmark", "Name for the two open folders", suggestion, "Save")
+        """Ask for a name and save the open folders. Returns whether it was done."""
+        name = self.ui.ask("New bookmark", "Name for the two open folders", self.bookmark_name, "Save")
         if not name or not name.strip():
             return False
-        bookmark = Bookmark(name.strip(), local.path, remote.host if remote else "", remote.path if remote else "")
-        self.config.update(bookmarks=(*self.config.preferences.bookmarks, bookmark))
-        self.say(f"Saved the bookmark “{bookmark.name}”.", "good")
+        self.save_bookmark(name)
         return True
 
-    # Transfers
-
-    def copy(self):
-        panel, other = self.panels[self.focus], self.panels[1 - self.focus]
-        if not other.location:
-            self.say("Connect to a server first. F2 opens the Site Manager.", "bad")
-            return
-        items = [entry for entry in panel.targets() if entry.kind in ("f", "d")]
-        if not items:
-            self.say("Select a file or folder to copy.", "bad")
-            return
-        present = {entry.name for entry in other.everything}
-        skipped = [entry.name for entry in items if entry.name in present]
-        items = [entry for entry in items if entry.name not in present]
-        files = [entry for entry in items if entry.kind == "f"]
-        if len(files) > 1:
-            # One run of bbcp copies them all, which saves a login for each.
-            self.add(panel.location, other.location, size=sum(entry.size for entry in files),
-                     names=tuple(entry.name for entry in files), sizes=tuple(entry.size for entry in files))
-        for entry in items:
-            if entry.kind == "d" or len(files) == 1:
-                self.add(panel.location.child(entry.name), other.location, entry.kind == "d",
-                         size=entry.size if entry.kind == "f" else None)
-        panel.marked -= {entry.name for entry in items}
-        if items:
+    def copy_marked(self):
+        if self.copy(self.focus, self.panels[self.focus].targets()):
             self.tab = QUEUE
-        if skipped:
-            names = f"“{skipped[0]}”" if len(skipped) == 1 else count(len(skipped), "item")
-            self.say(f"Not copied, because the other side already has it: {names}"
-                     + (f". Added {len(items)} to the queue." if items else ""), "bad")
-        else:
-            waiting = "" if self.queue.enabled else " F9 starts the queue."
-            self.say(f"Added {count(len(items), 'item')} to the queue.{waiting}")
-
-    def add(self, source, directory, folder=False, **details):
-        preferences = self.config.preferences
-        self.queue.jobs.append(Transfer(
-            source, directory, folder, stream=folder and preferences.folder_mode == "Stream",
-            compress=preferences.compression, verify=preferences.verify, streams=preferences.streams,
-            large_file_bytes=preferences.large_file_mib * 1024 * 1024, **details,
-        ))
-
-    def set_running(self, running):
-        self.queue.enabled = running
-        if running:
-            self.say("Queue started.", "good")
-        elif self.queue.active:
-            self.say("Queue stopped. The running copy finishes first. C cancels it.")
-        else:
-            self.say("Queue stopped.")
+            if not self.queue.enabled:
+                self.status += " F9 starts the queue."
 
     def cancel(self):
         job = self.queue.active
@@ -354,87 +80,7 @@ class App:
             if job is self.queue.active:
                 self.queue.cancel()
 
-    def job_finished(self, job):
-        self.queue.jobs = [other for other in self.queue.jobs if other is not job]
-        record = Record.of(job)
-        self.history.add(record)
-        name = self.describe_name(job)
-        if record.succeeded:
-            checked = " and verified" if job.state == "Verified" else ""
-            self.say(f"Copied{checked} {name} in {format_time(record.seconds)}.", "good")
-        elif job.state in ("Cancelled", "Interrupted"):
-            self.say(f"{job.state}: {name}.")
-        else:
-            self.say(f"Could not copy {name}: {reason(record)}", "bad")
-        if self.history.error:
-            self.say(self.history.error, "bad")
-        self.cache.invalidate(job.directory)
-        self.cache.invalidate(job.target, recursive=True)
-        self.refresh([side for side in (LOCAL, REMOTE) if self.panels[side].location == job.directory])
-
-    def tick(self):
-        self.tasks.poll()
-        job = self.queue.next_job() if not self.queue.active and self.queue.enabled else None
-        if job:
-            # Retried copies can need a server that is not connected yet.
-            for login in {job.source.host, job.directory.host} - {""}:
-                if login not in self.queue.remote.ready and login not in self.queue.remote.errors:
-                    CONNECTIONS.ports.setdefault(login, self.site_for(login).port)
-                    self.check_bbcp(login)
-        self.queue.tick()
-        if not self.config.preferences.start_at_once and not self.queue.has_work:
-            self.queue.enabled = False
-
-    @staticmethod
-    def describe_name(job):
-        return f"{len(job.names)} files" if job.names else f"“{job.label}”"
-
-    def again(self, record):
-        job = record.transfer()
-        # Leave out files that arrived before the rest failed.
-        there = next((panel.everything for panel in self.panels if panel.location == job.directory), ())
-        there = {(entry.name, entry.size) for entry in there}
-        left = [(name, size) for name, size in zip(job.names, job.sizes) if (name, size) not in there]
-        if job.names and left:
-            job.names, job.sizes = zip(*left)
-            job.size = sum(job.sizes)
-        self.queue.jobs.append(job)
-        for login in {Location.parse(record.source).host, Location.parse(record.directory).host} - {""}:
-            # An earlier failure may have been fixed.
-            self.queue.remote.errors.pop(login, None)
-        self.tab = QUEUE
-
     # File actions
-
-    def file_action(self, work, message):
-        """Change files in the focused pane, in the background on a server."""
-        side = self.focus
-        panel = self.panels[side]
-        location = panel.location
-
-        def finish(preferred=None):
-            self.cache.invalidate(location)
-            if panel.location == location:
-                self.load(side, location, preferred, refresh=True)
-
-        def done(preferred):
-            finish(preferred)
-            self.say(message, "good")
-
-        def failed(error):
-            finish()
-            self.fail(error)
-
-        if location.host:
-            panel.busy = "Working"
-            self.tasks.start(work, done, failed)
-            return
-        try:
-            result = work()
-        except ERRORS as error:
-            failed(error)
-        else:
-            done(result)
 
     def view(self):
         panel = self.panels[self.focus]
@@ -462,42 +108,28 @@ class App:
                 return
         self.ui.show_text(entry.name, text[0])
 
-    def rename(self):
-        panel = self.panels[self.focus]
-        entry = panel.selected
+    def ask_rename(self):
+        entry = self.panels[self.focus].selected
         if not entry or entry.name == "..":
             self.say("Select something to rename.", "bad")
             return
-        location = panel.location
         name = self.ui.ask("Rename", "New name", entry.name, "Rename")
         if name and name != entry.name:
-            self.file_action(lambda: location.rename(entry.name, name) or name, f"Renamed to “{name}”.")
+            self.rename(self.focus, entry.name, name)
 
-    def make_folder(self):
+    def ask_folder(self):
         location = self.panels[self.focus].location
         where = location.host or "this computer"
         name = self.ui.ask("New folder", fit_path(f"Name, on {where} in {location.path}", 66), "", "Create")
         if name:
-            self.file_action(lambda: location.make_directory(name) or name, f"Created “{name}”.")
+            self.make_folder(self.focus, name)
 
-    def delete(self):
-        panel = self.panels[self.focus]
-        entries, location = panel.targets(), panel.location
+    def ask_delete(self):
+        entries = self.panels[self.focus].targets()
         if not entries:
             self.say("Select something to delete.", "bad")
-            return
-        what = f"“{entries[0].name}”" if len(entries) == 1 else f"these {len(entries)} items"
-        if any(entry.kind == "d" for entry in entries):
-            what += " and everything inside"
-        names = "" if len(entries) == 1 else "\n\n" + ", ".join(entry.name for entry in entries[:6]) + (
-            f" and {len(entries) - 6} more" if len(entries) > 6 else "")
-        where = location.host or "this computer"
-        if not self.ui.confirm("Delete", f"Permanently delete {what} from {where}?{names}", "Delete"):
-            return
-        for entry in entries:
-            self.cache.invalidate(location.child(entry.name), recursive=True)
-        self.file_action(lambda: location.delete_entries([entry.name for entry in entries]),
-                         f"Deleted {count(len(entries), 'item')}.")
+        elif self.ui.confirm("Delete", self.delete_question(self.focus, entries), "Delete"):
+            self.delete(self.focus, entries)
 
     def options(self):
         index = 0
@@ -771,7 +403,7 @@ class App:
         ui.draw(y, x + bar + 1, f"{item.fraction:>4.0%} {speed:>11}  {left}", style, width - bar - 1)
 
     def draw_log(self, y, height, width):
-        lines = [(f"{moment}  {text}", style) for moment, text, style in self.messages]
+        lines = [(f"{moment}  {text}", "dim" if style == "command" else style) for moment, text, style in self.messages]
         if self.queue.active:
             lines += [(f"          {line}", "dim") for line in self.queue.active.output.splitlines()[-height:]]
         for row, (text, style) in enumerate(lines[-height:]):
@@ -889,7 +521,7 @@ class App:
             if action == "mark" and panel.location:
                 panel.mark(advance=False)
             elif action == "open" and panel.location and panel.selected and not panel.selected.is_directory:
-                self.copy()
+                self.copy_marked()
             elif action == "open":
                 return self.handle("\n")
         elif action == "sort":
@@ -997,13 +629,13 @@ class App:
         elif key in (curses.KEY_F4, "g"):
             self.ask_where()
         elif key == curses.KEY_F5:
-            self.copy()
+            self.copy_marked()
         elif key == curses.KEY_F6:
-            self.rename()
+            self.ask_rename()
         elif key == curses.KEY_F7:
-            self.make_folder()
+            self.ask_folder()
         elif key in (curses.KEY_F8, *DELETE):
-            self.delete()
+            self.ask_delete()
         else:
             panel.index = navigate(key, panel.index, len(panel.entries), self.page)
 
@@ -1032,6 +664,7 @@ class App:
             if self.tab == FAILED:
                 self.history.remove([item])
             self.again(item)
+            self.tab = QUEUE
         elif key == "x" and items and self.tab in (FAILED, COMPLETED):
             name = TABS[self.tab].lower()
             if self.ui.confirm("Clear", f"Remove all {len(items)} {name} copies from the list?", "Clear"):
@@ -1051,15 +684,3 @@ class App:
             lines += ["", self.queue.active.output]
         return "\n".join(lines)
 
-    def describe(self, item):
-        record = item if isinstance(item, Record) else Record.of(item)
-        lines = [f"From      {record.source}", f"To        {record.directory}", f"Status    {record.state}"]
-        if record.started:
-            lines.append(f"Started   {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(record.started))}")
-        if record.ended:
-            lines.append(f"Took      {format_time(record.seconds)}")
-        if record.size is not None:
-            lines.append(f"Size      {format_size(record.size)}")
-        if record.files:
-            lines.append(f"Files     {record.files}")
-        return "\n".join([*lines, "", record.output or "No output yet."])

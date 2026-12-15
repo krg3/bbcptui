@@ -28,13 +28,14 @@ class Record:
     large_file_bytes: int = 16 * 1024 * 1024
     names: tuple = ()
     sizes: tuple = ()
+    overwrite: bool = False
 
     @classmethod
     def of(cls, job):
         return cls(
             str(job.source), str(job.directory), job.recursive, job.state, job.started, job.ended,
             job.size, job.files, job.output, job.stream, job.compress, job.verify, job.streams, job.large_file_bytes,
-            job.names, job.sizes,
+            job.names, job.sizes, job.overwrite,
         )
 
     @property
@@ -54,6 +55,7 @@ class Record:
             Location.parse(self.source), Location.parse(self.directory), self.recursive, size=self.size,
             stream=self.stream, compress=self.compress, verify=self.verify, streams=self.streams,
             large_file_bytes=self.large_file_bytes, names=tuple(self.names), sizes=tuple(self.sizes),
+            overwrite=self.overwrite,
         )
 
 

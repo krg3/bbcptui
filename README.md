@@ -11,6 +11,8 @@ make
 ./bbcptui
 ```
 
+For a window instead, see [Graphical version](#graphical-version).
+
 You can name a local folder and a server to open, as in `./bbcptui ~/source user@server.example:/data`. A second local folder instead of a server makes it a local file manager.
 
 The launcher uses the bundled `bbcp`, then a release build in [bbcp-rs](bbcp-rs/README.md), then a build in `vendor/bbcp`, and then `bbcp` on PATH. Use `--bbcp /path/to/bbcp` for a different one.
@@ -47,6 +49,31 @@ In a file pane, the digits **1** to **9** and **0** also work as F1 to F10, for 
 
 The mouse works if the terminal supports it. Double-click a folder to open it or a file to copy it, right-click to mark, and click tabs, column headings, and key names. Use `--no-mouse` to select text in the terminal instead.
 
+## Graphical version
+
+```sh
+./bbcptui --gui
+```
+
+`bbcptui-gui` does the same, and installed packages add it to the application menu. The window follows FileZilla, with a quickconnect bar, message log, directory trees, file lists, and a transfer queue. Sites, bookmarks, history, and transfer options are shared with the terminal version.
+
+It uses the toolkit of the desktop: Qt on KDE, LXQt, and macOS, and GTK on GNOME, Xfce, Cinnamon, MATE, and similar ones. If that one is not installed, it uses the other. Choose one yourself with `--toolkit qt` or `--toolkit gtk`.
+
+| System | GTK 4.10 or later | Qt 6 |
+| --- | --- | --- |
+| Debian, Ubuntu | `python3-gi gir1.2-gtk-4.0` | `python3-pyside6.qtwidgets python3-pyside6.qtsvg` |
+| Fedora | `python3-gobject gtk4` | `python3-pyside6` |
+| Arch | `python-gobject gtk4` | `pyside6` |
+| macOS and others | | `make gui-env` |
+
+`make gui-env` installs Qt in `.venv` inside this folder. The app finds it there by itself.
+
+On a Mac, `make macos` builds a self-contained `bbcp.app` and a disk image in `dist`. It needs `rustup` and `zig` for the Linux builds that the app uploads to servers. The app runs on the same type of processor and at least the macOS version that the Python on the building Mac is made for. It is not signed by a registered developer, so on another Mac, right-click it and choose **Open** the first time, or allow it in System Settings under **Privacy & Security**.
+
+- **Transfers.** Double-click a file, drag it to the other list, or use **Upload** and **Download** from the context menu. These start at once. **Add Files to Queue** waits for **Process Queue** (Ctrl+P). If the target exists, the app asks whether to overwrite or skip it. You can also drop files from other programs on a list.
+- **Comparing.** Directory Comparison (Ctrl+O) marks what only one side has in red, and files with different sizes in yellow. Synchronized Browsing (Ctrl+Y) opens the same folders on both sides.
+- **Differences from FileZilla.** There is no password login, search, or tabs for several servers. One transfer runs at a time, and bbcp gives it several connections.
+
 ## Sites and bookmarks
 
 The Site Manager lists your servers with their bookmarks. Each site has a host, port, user, remote folder, local folder, and comment. Only the host is required. Blank fields use your SSH configuration, and a blank remote folder opens your home folder there. Press **N** for a new site, **E** to edit, **C** to copy, and **Delete** to remove.
@@ -64,7 +91,7 @@ The bottom pane has four tabs. Use the left and right arrows to change between t
 
 **Enter** shows the details and output of any copy. The last 500 are kept in `~/.local/state/bbcptui/history.jsonl`.
 
-Files that the other side already has are not copied, and the app says so. It never overwrites files. After you cancel or lose a copy, check for partial files before trying again.
+Files that the other side already has are not copied, and the app says so. Only the graphical version can overwrite them, after asking. After you cancel or lose a copy, check for partial files before trying again.
 
 ## Servers
 

@@ -87,6 +87,17 @@ class Location:
         else:
             os.mkdir(path)
 
+    def set_permissions(self, names, mode):
+        """Set an octal mode such as 644 on entries of this folder."""
+        if not re.fullmatch(r"[0-7]{3,4}", mode):
+            raise ValueError("Enter permissions as three or four digits from 0 to 7, such as 644")
+        paths = [self.child(name).path for name in names]
+        if self.host:
+            self.run(f"chmod {mode} -- {shlex.join(paths)}")
+        else:
+            for path in paths:
+                os.chmod(path, int(mode, 8))
+
     def preview(self, name, limit=65536):
         """Return the start of a file as text."""
         path = self.child(name).path
@@ -116,7 +127,7 @@ class Location:
             # %Y is the type that a link leads to.
             command = (
                 f"find {shlex.quote(self.path)}/ -mindepth 1 -maxdepth 1 "
-                r"-printf '%y\0%Y\0%s\0%T@\0%f\0'"
+                r"-printf '%y\0%Y\0%s\0%T@\0%M\0%u %g\0%f\0'"
             )
             output = subprocess.run(
                 ssh_command(self.host, command), stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
@@ -124,12 +135,13 @@ class Location:
             if output.returncode:
                 raise OSError(os.fsdecode(output.stderr).strip() or "SSH directory listing failed")
             fields = output.stdout.split(b"\0")
-            if fields[-1] or (len(fields) - 1) % 5:
+            if fields[-1] or (len(fields) - 1) % 7:
                 raise OSError("Unexpected output from remote find")
             return [
-                Entry(os.fsdecode(fields[i + 4]), os.fsdecode(fields[i]), int(fields[i + 2]),
-                      float(fields[i + 3]), fields[i + 1] == b"d")
-                for i in range(0, len(fields) - 1, 5)
+                Entry(os.fsdecode(fields[i + 6]), os.fsdecode(fields[i]), int(fields[i + 2]),
+                      float(fields[i + 3]), fields[i + 1] == b"d",
+                      os.fsdecode(fields[i + 4]), os.fsdecode(fields[i + 5]))
+                for i in range(0, len(fields) - 1, 7)
             ]
 
         entries = []
@@ -140,7 +152,8 @@ class Location:
                         "d" if item.is_dir() else "f" if item.is_file() else "?"
                     )
                     details = item.stat(follow_symlinks=False)
-                    entries.append(Entry(item.name, kind, details.st_size, details.st_mtime, item.is_dir()))
+                    entries.append(Entry(item.name, kind, details.st_size, details.st_mtime, item.is_dir(),
+                                         stat.filemode(details.st_mode)))
                 except FileNotFoundError:
                     continue
         return entries
@@ -153,6 +166,9 @@ class Entry:
     size: int = 0
     modified: float = 0
     leads_to_directory: bool = False
+    # Such as drwxr-xr-x, and user with group.
+    permissions: str = ""
+    owner: str = ""
 
     @property
     def is_directory(self):
@@ -294,6 +310,8 @@ class Transfer:
     # Several files from one folder, copied together. `source` is the folder.
     names: tuple = ()
     sizes: tuple = ()
+    # Replace files that are already there, and merge folders.
+    overwrite: bool = False
 
     @property
     def mode(self):
@@ -350,7 +368,8 @@ class Transfer:
             if target == source or (self.recursive and target.startswith(source.rstrip("/") + "/")):
                 raise ValueError("Destination is inside the source")
         # The large-file part writes into the folder the tar part created.
-        if not target_location.host and self.phase != "large" and os.path.lexists(target_location.path):
+        if (not target_location.host and self.phase != "large" and not self.overwrite
+                and os.path.lexists(target_location.path)):
             raise FileExistsError(f"Destination already exists: {target_location}")
         if not source_location.host:
             is_expected_type = os.path.isdir if self.recursive else os.path.isfile
@@ -366,6 +385,8 @@ class Transfer:
             args.extend(["-c", COMPRESSION_LEVEL])
         if self.verify != "Off":
             args.extend(["-E", CHECKSUM])
+        if self.overwrite:
+            args.append("-f")
         for option, host in (("-S", self.source.host), ("-T", self.target.host)):
             if host:
                 args.extend([option, bbcp_ssh(host, remote.executable(host))])
@@ -579,6 +600,8 @@ class TransferQueue:
         self.enabled = True
         # Called with each job that has ended, whatever the result.
         self.on_finish = lambda job: None
+        # Called with each bbcp command line before it starts.
+        self.on_command = lambda command: None
         self.active = None
         self.process = None
         self.log = None
@@ -746,6 +769,7 @@ class TransferQueue:
             if phase == "large" or job.names:
                 job.write_large_file_list()
             command = job.command(self.binary, self.remote)
+            self.on_command(command)
             receiver = self.remote.executable(job.directory.host) if job.directory.host else self.binary
             self.process = subprocess.Popen(
                 command, stdin=subprocess.DEVNULL,

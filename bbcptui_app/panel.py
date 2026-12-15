@@ -7,6 +7,9 @@ from .transfers import Entry, Location
 from .ui import clamp
 
 SORTS = ("name", "size", "date")
+# More that the graphical versions have columns for.
+TEXT_SORTS = {"type": lambda entry: file_type(entry).casefold(), "permissions": lambda entry: entry.permissions,
+              "owner": lambda entry: entry.owner}
 
 
 def format_size(size):
@@ -25,6 +28,15 @@ def format_date(moment):
     # The time matters for recent files, and the year for old ones.
     recent = abs(time.time() - moment) < 180 * 86400
     return time.strftime("%b %d %H:%M" if recent else "%b %d  %Y", local)
+
+
+def file_type(entry):
+    if entry.is_directory:
+        return "Folder"
+    if entry.kind == "l":
+        return "Link"
+    extension = posixpath.splitext(entry.name)[1][1:]
+    return f"{extension}-file" if extension else "File"
 
 
 def count(number, noun):
@@ -51,6 +63,8 @@ class Panel:
     problem: str = ""
     # Another folder is about to replace this one.
     leaving: bool = False
+    # Changes whenever the entries do.
+    revision: int = 0
     # Tells late answers for a folder that is no longer wanted from current ones.
     request: int = 0
 
@@ -82,7 +96,9 @@ class Panel:
         ]
         # Names are always in order within the same size or date.
         shown.sort(key=lambda entry: (entry.name.casefold(), entry.name), reverse=self.reverse and self.sort == "name")
-        if self.sort != "name":
+        if self.sort in TEXT_SORTS:
+            shown.sort(key=TEXT_SORTS[self.sort], reverse=self.reverse)
+        elif self.sort != "name":
             # The largest and latest are the interesting ones, so they come first.
             key = (lambda entry: entry.size) if self.sort == "size" else (lambda entry: entry.modified)
             shown.sort(key=key, reverse=not self.reverse)
@@ -90,6 +106,7 @@ class Panel:
         if self.location and self.location.path != "/" and not query:
             shown.insert(0, Entry("..", "d"))
         self.entries = shown
+        self.revision += 1
         self.index = next((at for at, entry in enumerate(shown) if entry.name == preferred),
                           clamp(self.index, len(shown)))
 
@@ -99,7 +116,8 @@ class Panel:
         self.arrange()
 
     def next_sort(self):
-        self.sort_by(SORTS[(SORTS.index(self.sort) + 1) % len(SORTS)])
+        at = SORTS.index(self.sort) if self.sort in SORTS else -1
+        self.sort_by(SORTS[(at + 1) % len(SORTS)])
 
     def filter_by(self, query):
         if query != self.query:

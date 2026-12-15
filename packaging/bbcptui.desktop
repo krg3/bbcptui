@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=bbcp
+GenericName=File transfer
+Comment=Copy files to and from servers over several connections
+Exec=bbcptui-gui
+Icon=bbcptui
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=ssh;sftp;bbcp;upload;download;
+StartupWMClass=bbcptui

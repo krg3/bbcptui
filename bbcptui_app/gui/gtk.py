@@ -193,7 +193,7 @@ class FileList(Table):
         self.sort_by_column(columns.get_item(0), Gtk.SortType.ASCENDING)
         self.get_sorter().connect("changed", self.sorted)
         self.connect("activate", lambda _view, at: window.presenter.open(side, self.store.get_item(at).value))
-        self.choice.connect("selection-changed", lambda *_: None if self.filling else window.presenter.entered(side))
+        self.choice.connect("selection-changed", self.selected)
         on_key(self, self.key)
         self.ahead = common.TypeAhead()
         on_text(self, self.jump)
@@ -239,6 +239,15 @@ class FileList(Table):
         self.filling = False
         if moved and panel.entries and hasattr(self, "scroll_to"):
             self.scroll_to(panel.index, None, Gtk.ListScrollFlags.NONE, None)
+
+    def selected(self, *_):
+        if self.filling:
+            return
+        # Select All and ranges include the parent folder, which is only for opening.
+        if (self.choice.is_selected(0) and self.store.get_item(0).value.name == ".."
+                and self.choice.get_selection().get_size() > 1):
+            self.choice.unselect_item(0)
+        self.main.presenter.entered(self.side)
 
     def sorted(self, sorter, _change):
         column = sorter.get_primary_sort_column()
@@ -1284,17 +1293,41 @@ class MainWindow(Gtk.ApplicationWindow):
     # Sizes
 
     def splitters(self):
-        return {"upper": self.upper, "lower": self.lower, "middle": self.middle,
-                "local": self.panes[LOCAL].splitter, "remote": self.panes[REMOTE].splitter}
+        """Those with a first part of a fixed size, which is kept in pixels."""
+        return {"upper": self.upper, "local": self.panes[LOCAL].splitter, "remote": self.panes[REMOTE].splitter}
+
+    def shared(self):
+        """Splitters that depend on the size of the window, and their current sizes.
+
+        They are kept as shares. A maximized window is closed with other sizes
+        than it is opened with, so positions in pixels could be outside it.
+        """
+        return {"middle": (self.middle, self.middle.get_width()), "lower": (self.lower, self.lower.get_height())}
 
     def restore(self):
         saved = self.presenter.state.values.get("gtk")
-        sizes = {"width": 1180, "height": 820, "upper": 90, "lower": 460, "middle": 588, "local": 140, "remote": 140}
-        if isinstance(saved, dict):
-            sizes.update({name: size for name, size in saved.items() if isinstance(size, int) and size > 0})
+        saved = saved if isinstance(saved, dict) else {}
+        sizes = {"width": 1180, "height": 820, "upper": 90, "local": 140, "remote": 140}
+        sizes.update({name: size for name, size in saved.items() if isinstance(size, int) and size > 0})
         self.set_default_size(sizes["width"], sizes["height"])
+        if saved.get("maximized") is True:
+            self.maximize()
         for name, splitter in self.splitters().items():
             splitter.set_position(sizes[name])
+        shares = {"middle": 0.5, "lower": 0.7}
+        kept = saved.get("shares")
+        if isinstance(kept, dict):
+            shares.update({name: share for name, share in kept.items() if isinstance(share, float) and 0 < share < 1})
+
+        def place(*_):
+            # The sizes are only known when the window is on the screen.
+            if not all(size for _, size in self.shared().values()):
+                return GLib.SOURCE_CONTINUE
+            for name, (splitter, size) in self.shared().items():
+                splitter.set_position(round(size * shares[name]))
+            return GLib.SOURCE_REMOVE
+
+        self.add_tick_callback(place)
 
     def close_requested(self, _window):
         question = None if self.closing else self.presenter.closing_question()
@@ -1307,7 +1340,8 @@ class MainWindow(Gtk.ApplicationWindow):
             return True
         width, height = self.get_default_size()
         self.presenter.state.values["gtk"] = {
-            "width": width, "height": height,
+            "width": width, "height": height, "maximized": self.is_maximized(),
+            "shares": {name: splitter.get_position() / size for name, (splitter, size) in self.shared().items() if size},
             **{name: splitter.get_position() for name, splitter in self.splitters().items()}}
         self.presenter.state.save()
         GLib.source_remove(self.timer)

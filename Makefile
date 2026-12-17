@@ -15,6 +15,14 @@ install: bbcp
 		"$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps" "$(DESTDIR)$(PREFIX)/bin" "$(DESTDIR)$(DOCDIR)"
 	install -m755 bbcptui bbcptui-gui bbcptui-watch "$(DESTDIR)$(APPDIR)/"
 	install -m755 "vendor/bbcp/bin/$$(cd vendor/bbcp/src && ../MakeSname)/bbcp" "$(DESTDIR)$(APPDIR)/bbcp"
+	# The builds for servers, from `make remote-bbcp`. Without them, the app
+	# uploads its own bbcp, which does not run on systems with an older glibc.
+	if [ -d remote-bbcp ]; then \
+		install -d "$(DESTDIR)$(APPDIR)/remote-bbcp" && \
+		install -m755 remote-bbcp/linux-* "$(DESTDIR)$(APPDIR)/remote-bbcp/"; \
+	else \
+		echo "warning: no remote-bbcp folder, so servers with an older glibc will not work" >&2; \
+	fi
 	install -m644 bbcptui_app/*.py "$(DESTDIR)$(APPDIR)/bbcptui_app/"
 	install -m644 bbcptui_app/gui/*.py "$(DESTDIR)$(APPDIR)/bbcptui_app/gui/"
 	install -m644 bbcptui_app/watch/*.py "$(DESTDIR)$(APPDIR)/bbcptui_app/watch/"

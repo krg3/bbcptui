@@ -104,7 +104,15 @@ class FileList(QtWidgets.QTreeView):
         header.sectionClicked.connect(lambda at: window.presenter.panels[side].sort_by(COLUMNS[side][at][0]))
         self.doubleClicked.connect(lambda index: window.presenter.open(side, self.files.entries[index.row()]))
         self.customContextMenuRequested.connect(self.open_menu)
-        self.selectionModel().selectionChanged.connect(lambda *_: window.presenter.entered(side))
+        self.selectionModel().selectionChanged.connect(self.selected)
+
+    def selected(self, *_):
+        # Select All and ranges include the parent folder, which is only for opening.
+        chosen = self.chosen()
+        if len(chosen) > 1 and any(entry.name == ".." for entry in chosen):
+            Flag = QtCore.QItemSelectionModel.SelectionFlag
+            self.selectionModel().select(self.files.index(0, 0), Flag.Deselect | Flag.Rows)
+        self.main.presenter.entered(self.side)
 
     def refresh(self):
         chosen = {entry.name for entry in self.chosen()}

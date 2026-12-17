@@ -1,3 +1,25 @@
+bbcptui (2.3+4) forky; urgency=medium
+
+  * Keep the GTK window's layout when it is closed maximized. The panes no
+    longer open with the server side squeezed against the edge, and the
+    window opens maximized again.
+
+ -- Kyle Grablander <kyle.grablander@gmail.com>  Thu, 17 Dec 2026 18:24:06 +0700
+
+bbcptui (2.3+3) forky; urgency=medium
+
+  * Include static builds of bbcp for x86_64 and ARM servers, so that the app
+    no longer uploads one that needs the glibc of forky.
+
+ -- Kyle Grablander <kyle.grablander@gmail.com>  Thu, 17 Dec 2026 18:17:16 +0700
+
+bbcptui (2.3+2) forky; urgency=medium
+
+  * Leave out the parent folder (..) when selecting all files or a range in
+    the graphical version.
+
+ -- Kyle Grablander <kyle.grablander@gmail.com>  Thu, 17 Dec 2026 17:42:22 +0700
+
 bbcptui (2.3+1) forky; urgency=medium
 
   * Show the application icon for the GTK window on GNOME with Wayland, by

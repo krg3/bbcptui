@@ -195,7 +195,7 @@ bbcp's recursive copy requests files one at a time and waits a network round tri
 
 All packages install `bbcptui` on PATH and include a private copy of bbcp. The package version is 1.5 on Debian, 1.5-1 on Arch, and 1.5-1 for RPM. All bundle bbcp 17.12.00.00.0.
 
-- **Debian 13 (amd64)**. Install the built package with `sudo apt install ./bbcptui_1.5_amd64.deb`. To rebuild on Debian, install `build-essential debhelper libssl-dev zlib1g-dev libnsl-dev` and run `dpkg-buildpackage -b -us -uc` from this checkout. The build writes the package one directory above the checkout.
+- **Debian 13 (amd64)**. Install the built package with `sudo apt install ./bbcptui_1.5_amd64.deb`. To rebuild on Debian, install `build-essential debhelper libssl-dev zlib1g-dev libnsl-dev` run `make remote-bbcp` to include the bbcp for servers, and then run `dpkg-buildpackage -b -us -uc` from this checkout. The build writes the package one directory above the checkout.
 - **Arch Linux (x86_64)**. With `base-devel` available, run `makepkg -s` from this checkout. Install the result with `sudo pacman -U ./bbcptui-1.5-1-x86_64.pkg.tar.zst`.
 
 ### RPM packages

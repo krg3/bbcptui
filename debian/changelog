@@ -1,8 +1,18 @@
+bbcptui (1.6) trixie; urgency=medium
+
+  * Copy files over a configurable size (default 16 MiB) with bbcp instead
+    of tar when streaming a folder. The stream lists them first, sends the
+    rest as tar, then copies them into their folders in one bbcp run.
+  * Fail a stream or a Full verification when listing the source files
+    fails, instead of continuing with an incomplete list.
+  * Widen the Options labels.
+
+ -- Kyle Grablander <kyle.grablander@gmail.com>  Wed, 09 Dec 2026 22:40:00 +0700
+
 bbcptui (1.5) trixie; urgency=medium
 
   * Stream folder transfers as a single tar archive through bbcp (-N io),
-    avoiding a network round trip per file. Files over a configurable size
-    (default 16 MiB) skip tar and are copied by bbcp after the stream.
+    avoiding a network round trip per file.
   * Add in-transit compression (bbcp -c 1), switchable in Options.
   * Add Verify options: Off, In transit (bbcp -E c32c), and Full, which
     also compares sha256 hashes of every file on both hosts after the copy.

@@ -1,3 +1,18 @@
+bbcptui (2.3) forky; urgency=medium
+
+  * Build for Debian 14 (forky).
+  * Add a graphical version, bbcptui-gui, for GTK 4 and Qt 6, with an
+    application menu entry.
+  * Add bbcptui-watch, which copies or moves new files in watched folders to
+    a server in the background, with reports by mail or Apprise.
+  * Add a Site Manager with bookmarks and per-site private keys, and tabs for
+    queued, failed, and completed transfers with a saved history.
+  * Add a speed limit and an SSH agent socket setting to the options.
+  * Ask before trusting the key of an unknown server.
+  * Depend on python3-watchdog.
+
+ -- Kyle Grablander <kyle.grablander@gmail.com>  Thu, 17 Dec 2026 17:11:08 +0700
+
 bbcptui (1.6) trixie; urgency=medium
 
   * Copy files over a configurable size (default 16 MiB) with bbcp instead

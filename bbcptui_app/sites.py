@@ -12,6 +12,7 @@ FIELDS = (
     ("host", "Host", "A hostname or IP address, such as storage.example.com."),
     ("port", "Port", "Blank uses your SSH configuration, or 22."),
     ("user", "User", "Blank uses your SSH configuration, or your own name."),
+    ("key", "Private key", "Such as ~/.ssh/id_work. Blank lets SSH choose."),
     ("remote", "Remote folder", "Opens on the right. Blank opens your home folder there."),
     ("local", "Local folder", "Opens on the left. Blank leaves the left pane alone."),
     ("comment", "Comment", "Anything you like."),
@@ -193,10 +194,7 @@ class SiteManager:
     def save(self):
         server = Server.from_form({name: edit.value for name, edit in self.edits.items()})
         servers = list(self.config.preferences.servers)
-        for at, other in enumerate(servers):
-            # Transfers and bookmarks identify a site by its login alone.
-            if at != self.editing and other.login == server.login and other.port != server.port:
-                raise FieldError("port", f"“{other.name}” has the same login with another port.")
+        server.check_against(other for at, other in enumerate(servers) if at != self.editing)
         if self.editing is None:
             servers.append(server)
         else:

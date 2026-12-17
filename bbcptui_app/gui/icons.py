@@ -48,6 +48,9 @@ def badge(mark, color):
     return circle(17, 17, 6, color) + line(mark, "#ffffff", 2)
 
 
+GAUGE = (solid("M2 15a10 10 0 0 1 20 0 10 10 0 0 1-1.300 5H3.300A10 10 0 0 1 2 15z", GRAY)
+         + line("M5.500 15a6.500 6.500 0 0 1 3.200-5.600", "#8fe0a0", 2) + line("M18.500 15a6.500 6.500 0 0 0-2.400-5", "#ff9d94", 2)
+         + line("M12 15.500l3.500-6", "#ffffff", 2) + circle(12, 15.5, 1.8, "#ffffff"))
 PLUS = badge("M17 14v6M14 17h6", GREEN)
 UP, DOWN = "M12 20V6M6 12l6-6 6 6", "M12 4v14M6 12l6 6 6-6"
 ICONS = {
@@ -87,6 +90,8 @@ ICONS = {
                    + line("M12 15.500v2", "#ffffff", 1.6),
     "settings": line("M4 7h16M4 12h16M4 17h16", GRAY, 2) + circle(9, 7, 2.6, BLUE) + circle(15.5, 12, 2.6, BLUE)
                 + circle(7.5, 17, 2.6, BLUE),
+    "limit": GAUGE,
+    "set_limit": GAUGE + badge("M14.500 17h5", BLUE),
     "quickconnect": window(box(5, 6, 14, 3, BLUE, .8)),
     "hidden": solid("M1.500 12C4 7.500 7.700 5.200 12 5.200S20 7.500 22.500 12C20 16.500 16.300 18.800 12 18.800S4 16.500 1.500 12z", GRAY)
               + circle(12, 12, 4.4, LIGHT) + circle(12, 12, 2.3, BLUE),

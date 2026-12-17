@@ -11,14 +11,16 @@ import posixpath
 import time
 from dataclasses import dataclass, replace
 
-from ..core import LOCAL, REMOTE, TRANSFER_OPTIONS, Core, format_time, reason, time_left
+from ..core import (
+    LOCAL, REMOTE, TEXT_OPTIONS, TRANSFER_OPTIONS, Core, format_speed, format_time, reason, time_left,
+)
 from ..history import Record
 from ..panel import count, file_type, format_date, format_size
 from ..preferences import FieldError, Server
 from ..tasks import ERRORS
 from ..transfers import Location, Transfer
 
-__all__ = ["LOCAL", "REMOTE", "TRANSFER_OPTIONS"]
+__all__ = ["LOCAL", "REMOTE", "TEXT_OPTIONS", "TRANSFER_OPTIONS"]
 TITLE = "bbcp"
 TICK = 100
 QUEUED, FAILED, SUCCEEDED = range(3)
@@ -52,6 +54,8 @@ ACTIONS = {
     "hidden": Action("Show Hidden Files", "Ctrl+H", "hidden", toggle=True),
     "process": Action("Process Queue", "Ctrl+P", "process", toggle=True),
     "cancel": Action("Cancel Current Transfer", "Ctrl+.", "cancel"),
+    "limit": Action("Limit Speed", "Ctrl+L", "limit", toggle=True),
+    "set_limit": Action("Set Speed Limit…", icon="set_limit"),
     "transfer": Action("Transfer Selected Files", "Ctrl+T", "upload"),
     "enqueue": Action("Add Files to Queue", "Ctrl+Shift+T", "enqueue_upload"),
     "disconnect": Action("Disconnect", "Ctrl+D", "disconnect"),
@@ -72,13 +76,13 @@ MENUS = (
     ("Edit", ("make_folder", "rename", "permissions", "delete", None, "copy_address", None, "settings")),
     ("View", ("refresh", None, "show_quickconnect", "show_log", "show_local_tree", "show_remote_tree", "show_queue",
               None, "filter", "compare", "sync", "hidden")),
-    ("Transfer", ("transfer", "enqueue", None, "process", "cancel")),
+    ("Transfer", ("transfer", "enqueue", None, "process", "cancel", None, "limit", "set_limit")),
     ("Server", ("disconnect", "reconnect")),
     ("Bookmarks", ("add_bookmark", "manage_bookmarks")),
     ("Help", ("about",)),
 )
 TOOLBAR = ("sites", None, "show_log", "show_local_tree", "show_remote_tree", "show_queue", None,
-           "refresh", "process", "cancel", "disconnect", "reconnect", None, "filter", "compare", "sync")
+           "refresh", "process", "cancel", "limit", "disconnect", "reconnect", None, "filter", "compare", "sync")
 FILE_MENU = ("transfer", "enqueue", "view", None, "make_folder", "refresh", None, "delete", "rename",
              "copy_address", "permissions")
 PRIORITIES = {1: "Normal", 2: "High", 3: "Higher", 4: "Highest", 5: "Now"}
@@ -90,9 +94,11 @@ COLUMNS = (
      ("date", "Last modified", 120, False), ("permissions", "Permissions", 100, False),
      ("owner", "Owner/Group", 100, False)),
 )
+# Where the queue shows the progress.
+STATUS = 4
 QUEUE_COLUMNS = (
-    (("Server/Local file", 300), ("Direction", 80), ("Remote file", 300), ("Size", 90), ("Priority", 70),
-     ("Status", 330)),
+    (("Server/Local file", 300), ("Direction", 80), ("Remote file", 300), ("Size", 90), ("Status", 330),
+     ("Priority", 70)),
     (("Server/Local file", 300), ("Direction", 80), ("Remote file", 300), ("Size", 90), ("Time", 120),
      ("Reason", 330)),
     (("Server/Local file", 300), ("Direction", 80), ("Remote file", 300), ("Size", 90), ("Time", 120),
@@ -106,17 +112,21 @@ LOG_STYLES = {
 # Background colors of the directory comparison, light and dark.
 COMPARISON = {"lonely": ("#ffd6d6", "#5c2b2b"), "different": ("#fff3b8", "#57501f")}
 SITE_FIELDS = (
-    ("General", (("host", "Host:"), ("port", "Port:"), ("user", "User:"), ("comment", "Comments:"))),
+    ("General", (("host", "Host:"), ("port", "Port:"), ("user", "User:"), ("key", "Private key:"),
+                 ("comment", "Comments:"))),
     ("Advanced", (("local", "Default local directory:"), ("remote", "Default remote directory:"))),
 )
+# Fields with a button for choosing a file.
+FILE_FIELDS = ("key",)
 SITE_HINTS = {
     "host": "A hostname or IP address", "port": "22, or as in your SSH configuration",
     "user": "As in your SSH configuration", "remote": "Your home folder there", "local": "Leave it as it is",
-    "comment": "",
+    "comment": "", "key": "Optional. SSH chooses if this is blank",
 }
 ABOUT = """bbcp copies files over several connections at once.
 
-Log in with SSH keys. Passwords are not supported, and a server must be known to SSH already, so connect to a new one \
+Log in with SSH keys. A site can have its own private key, and other keys come from your SSH setup. Unlock keys that \
+have a passphrase with ssh-add first. Passwords are not supported, and a server must be known to SSH already, so connect to a new one \
 from a terminal first. File contents are encrypted if both sides have protocol 2. The message log warns if a copy is not.
 
 The terminal version has the same sites, bookmarks, history, and settings. Start it with “bbcptui”."""
@@ -143,6 +153,10 @@ class Window:
     def open_settings(self): ...
     def set_clipboard(self, text): ...
     def close_window(self): ...
+
+    def later(self, work):
+        """Call something outside of `tick`, because questions stop that."""
+        work()
 
 
 class ViewState:
@@ -230,9 +244,7 @@ class SiteDraft:
         for site in self.sites:
             try:
                 server = Server.from_form(site)
-                clash = next((other for other in servers if other.login == server.login and other.port != server.port), None)
-                if clash:
-                    raise FieldError("port", f"“{clash.name}” has the same login with another port.")
+                server.check_against(servers)
             except FieldError as error:
                 error.site = site
                 raise
@@ -323,10 +335,13 @@ class Presenter(Core):
                 parts.append(f"{job.fraction:.0%}")
             if job.speed:
                 parts.append(f"{format_size(job.speed)}/s")
-            if waiting:
-                parts.append(f"{waiting} waiting")
-            return " · ".join(parts)
-        return f"Queue: {count(waiting, 'transfer')} waiting" if waiting else "Queue: empty"
+            if self.speed_limit:
+                parts.append(f"limit {format_speed(self.speed_limit)}")
+            parts.append(f"Queue: {count(waiting + 1, 'transfer')}, {self.queue_size}")
+            return "  ·  ".join(parts)
+        parts = [f"Speed limit {format_speed(self.speed_limit)}"] if self.speed_limit else []
+        parts.append(f"Queue: {count(waiting, 'transfer')}, {self.queue_size}" if waiting else "Queue: empty")
+        return "  ·  ".join(parts)
 
     def file_cells(self, side, entry):
         size = format_size(entry.size) if entry.kind == "f" else ""
@@ -392,7 +407,7 @@ class Presenter(Core):
             status = "  ".join(part for part in parts if part)
         elif {item.source.host, item.directory.host} & self.queue.remote.checking:
             status = "Waiting for the server"
-        return QueueRow(item, (*cells, PRIORITIES[item.priority], status), fraction)
+        return QueueRow(item, (*cells, status, PRIORITIES[item.priority]), fraction)
 
     # The state of the actions
 
@@ -427,7 +442,7 @@ class Presenter(Core):
             return bool(self.state.values[name])
         return {
             "filter": any(panel.query for panel in self.panels), "compare": self.comparing, "sync": self.syncing,
-            "hidden": self.panels[REMOTE].hidden and self.panels[LOCAL].hidden, "process": self.queue.enabled,
+            "limit": bool(self.speed_limit), "hidden": self.panels[REMOTE].hidden and self.panels[LOCAL].hidden, "process": self.queue.enabled,
         }.get(name, False)
 
     def run(self, name):
@@ -714,9 +729,32 @@ class Presenter(Core):
     def do_settings(self):
         self.window.open_settings()
 
-    def apply_settings(self, values):
-        self.config.update(**values)
-        self.cache.set_enabled(self.config.preferences.remote_cache)
+    def do_limit(self):
+        self.apply_settings({"limit_speed": not self.speed_limit})
+
+    def do_set_limit(self):
+        _, label, hint, _, parse = next(option for option in TEXT_OPTIONS if option[0] == "speed_limit")
+        now = f"{self.config.preferences.speed_limit / (1 << 20):g}M"
+        self.window.ask(label, hint, now, "Set", self.guard(lambda text: self.apply_settings(parse(text))))
+
+    def ask_host_key(self, problem, trust):
+        label = "Replace Key" if problem.changed else "Trust Server"
+        self.window.later(lambda: self.window.choose(
+            "Host key has changed" if problem.changed else "Unknown host key", problem.question, (("yes", label),),
+            lambda _: trust()))
+
+    def settings_text(self, name):
+        """The current text of a setting that is typed."""
+        show = next(option[3] for option in TEXT_OPTIONS if option[0] == name)
+        return show(self.config.preferences)
+
+    def save_settings(self, choices, texts):
+        """Save the settings dialog. Raises ValueError about wrong text."""
+        changes = dict(choices)
+        for name, *_, parse in TEXT_OPTIONS:
+            if texts[name].strip() != self.settings_text(name):
+                changes.update(parse(texts[name]))
+        self.apply_settings(changes)
 
     def do_about(self):
         self.window.show_text("About bbcp", ABOUT)
@@ -736,3 +774,15 @@ def parents(path):
     """The folders from the root to a path, for opening a tree at it."""
     names = [name for name in path.split("/") if name]
     return ["/" + posixpath.join(*names[:at]) if at else "/" for at in range(len(names) + 1)]
+
+
+def key_folder(path):
+    """Where to start looking for a private key."""
+    folder = os.path.dirname(os.path.expanduser(path))
+    return next(name for name in (folder, os.path.expanduser("~/.ssh"), os.path.expanduser("~"), "/") if os.path.isdir(name))
+
+
+def short_path(path):
+    """Use ~ for the home folder, so that settings work on other computers."""
+    home = os.path.expanduser("~")
+    return f"~{path[len(home):]}" if path.startswith(f"{home}/") else path

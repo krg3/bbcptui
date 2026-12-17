@@ -14,8 +14,8 @@ from collections import deque
 from .directory_cache import DirectoryCache
 from .history import Record
 from .panel import Panel, count, format_size
-from .preferences import FOLDER_MODES, LARGE_FILE_MIB, STREAM_COUNTS, VERIFY_MODES, Bookmark, Server
-from .remote import CONNECTIONS
+from .preferences import FOLDER_MODES, LARGE_FILE_MIB, STREAM_COUNTS, VERIFY_MODES, Bookmark, Server, parse_speed
+from .remote import CONNECTIONS, HostKeyProblem
 from .tasks import ERRORS, Tasks
 from .transfers import Location, Transfer
 
@@ -34,6 +34,21 @@ TRANSFER_OPTIONS = (
     ("streams", STREAM_COUNTS, "Streams", {size: f"Up to {size}" for size in STREAM_COUNTS}, {}),
     ("remote_cache", (True, False), "Folder cache", {True: "On", False: "Off"},
      {True: "Reuse server listings for five minutes", False: "Always ask the server"}),
+)
+
+
+def format_speed(speed):
+    return f"{format_size(speed)}/s"
+
+
+# Settings that are typed: name, label, hint, how to show the current one, and
+# how to turn the text into changes. Wrong text raises ValueError.
+TEXT_OPTIONS = (
+    ("speed_limit", "Speed limit", "Such as 10 for 10 MiB/s, or 500K. Blank is unlimited.",
+     lambda now: f"{now.speed_limit / (1 << 20):g}M" if now.limit_speed else "",
+     lambda text: {"limit_speed": True, "speed_limit": parse_speed(text)} if text.strip() else {"limit_speed": False}),
+    ("agent_socket", "SSH agent socket", "Such as ~/.bitwarden-ssh-agent.sock. Blank lets SSH choose.",
+     lambda now: now.agent_socket, lambda text: {"agent_socket": text.strip()}),
 )
 
 
@@ -70,6 +85,8 @@ class Core:
         self.queue = queue
         self.queue.enabled = config.preferences.start_at_once
         self.queue.on_finish = self.job_finished
+        self.queue.speed_limit = lambda: self.speed_limit
+        CONNECTIONS.agent = config.preferences.agent_socket
         self.queue.on_command = lambda command: self.say(shlex.join(command), "command")
         self.history = history
         self.tasks = Tasks()
@@ -98,6 +115,44 @@ class Core:
     def entered(self, side):
         """Called when the user's attention moves to a pane."""
 
+    def ask_host_key(self, problem, trust):
+        """Ask `problem.question`, and call `trust` if the answer is yes.
+
+        This runs inside `tick`, so a question that waits has to come later.
+        """
+
+    @property
+    def speed_limit(self):
+        preferences = self.config.preferences
+        return preferences.speed_limit if preferences.limit_speed else 0
+
+    def apply_settings(self, changes):
+        """Save settings and let them take effect."""
+        limit = self.speed_limit
+        self.config.update(**changes)
+        preferences = self.config.preferences
+        self.cache.set_enabled(preferences.remote_cache)
+        CONNECTIONS.agent = preferences.agent_socket
+        if self.speed_limit != limit:
+            now = f"Speed limit: {format_speed(self.speed_limit)}." if self.speed_limit else "Speed limit off."
+            self.say(now + (" The running transfer keeps its speed." if self.queue.active else ""))
+
+    def connection_failed(self, error, again):
+        """Offer to trust a server if that is all that is missing."""
+        if not isinstance(error, HostKeyProblem):
+            return
+
+        def trust():
+            try:
+                error.trust()
+            except ERRORS as problem:
+                self.fail(problem)
+                return
+            self.say(f"Saved the host key of {error.host}.", "good")
+            again()
+
+        self.ask_host_key(error, trust)
+
     # Messages
 
     def say(self, text, style="panel"):
@@ -121,7 +176,7 @@ class Core:
     def connect(self, server, folder=None):
         panel, login = self.panels[REMOTE], server.login
         folder = folder or server.remote or "~"
-        CONNECTIONS.ports[login] = server.port
+        CONNECTIONS.use(server)
         panel.request += 1
         request = panel.request
         panel.show(None, [])
@@ -159,6 +214,7 @@ class Core:
             if panel.request == request:
                 panel.busy, panel.problem = "", str(error)
                 self.fail(f"Could not connect to {server.address}: {error}")
+                self.connection_failed(error, lambda: self.connect(server, folder))
 
         self.tasks.start(work, done, failed)
 
@@ -176,8 +232,15 @@ class Core:
         def failed(error):
             remote.checking.discard(login)
             self.say(f"Copying is not possible with {login}: {error}", "bad")
+            # Without this, the queue would try again at every tick.
+            remote.errors[login] = str(error)
+            self.connection_failed(error, lambda: self.check_bbcp(login, refresh))
 
-        self.tasks.start(lambda: remote.check(login, refresh), done, failed)
+        def work():
+            CONNECTIONS.open(login)
+            return remote.check(login, refresh)
+
+        self.tasks.start(work, done, failed)
 
     def disconnect(self):
         panel = self.panels[REMOTE]
@@ -222,6 +285,7 @@ class Core:
             if panel.request == request:
                 panel.busy, panel.leaving = "", False
                 self.fail(error)
+                self.connection_failed(error, lambda: self.load(side, location, preferred, refresh))
 
         def work():
             CONNECTIONS.open(location.host)
@@ -346,13 +410,31 @@ class Core:
 
     def add(self, source, directory, folder=False, **details):
         preferences = self.config.preferences
-        self.queue.jobs.append(Transfer(
+        job = Transfer(
             # The tar stream cannot merge into an existing folder.
             source, directory, folder,
             stream=folder and preferences.folder_mode == "Stream" and not details.get("overwrite"),
             compress=preferences.compression, verify=preferences.verify, streams=preferences.streams,
             large_file_bytes=preferences.large_file_mib * 1024 * 1024, **details,
-        ))
+        )
+        self.queue.jobs.append(job)
+        if folder:
+            self.measure(job)
+
+    def measure(self, job):
+        """Find the size of a folder while it waits or is copied."""
+        def done(result):
+            job.size, job.file_sizes = result
+
+        # The total says that it is incomplete if this fails.
+        self.tasks.start(job.source.measure, done, lambda error: None)
+
+    @property
+    def queue_size(self):
+        """The size of everything in the queue, with + while some is unknown."""
+        jobs = self.queue.jobs
+        known = sum(job.size for job in jobs if job.size is not None)
+        return format_size(known) + (" +" if any(job.size is None for job in jobs) else "") if jobs else ""
 
     def set_running(self, running):
         self.queue.enabled = running
@@ -388,7 +470,8 @@ class Core:
             # Retried copies can need a server that is not connected yet.
             for login in {job.source.host, job.directory.host} - {""}:
                 if login not in self.queue.remote.ready and login not in self.queue.remote.errors:
-                    CONNECTIONS.ports.setdefault(login, self.site_for(login).port)
+                    if login not in CONNECTIONS.ports:
+                        CONNECTIONS.use(self.site_for(login))
                     self.check_bbcp(login)
         self.queue.tick()
         if not self.config.preferences.start_at_once and not self.queue.has_work:
@@ -408,6 +491,8 @@ class Core:
             job.names, job.sizes = zip(*left)
             job.size = sum(job.sizes)
         self.queue.jobs.append(job)
+        if job.recursive and job.size is None:
+            self.measure(job)
         for login in {Location.parse(record.source).host, Location.parse(record.directory).host} - {""}:
             # An earlier failure may have been fixed.
             self.queue.remote.errors.pop(login, None)

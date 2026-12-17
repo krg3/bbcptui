@@ -11,7 +11,7 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk, Pango  # noqa
 from ..preferences import FieldError  # noqa: E402
 from . import common  # noqa: E402
 from .common import (  # noqa: E402
-    ACTIONS, COLUMNS, LOCAL, LOG_STYLES, QUEUE_COLUMNS, QUEUED, REMOTE, TITLE, TRANSFER_OPTIONS, Presenter,
+    ACTIONS, COLUMNS, LOCAL, LOG_STYLES, QUEUE_COLUMNS, QUEUED, REMOTE, STATUS, TEXT_OPTIONS, TITLE, TRANSFER_OPTIONS, Presenter,
 )
 from .icons import svg  # noqa: E402
 
@@ -420,7 +420,7 @@ class QueueList(Table):
 
     def make_cell(self, cell, at, label):
         widget = label
-        if self.tab == QUEUED and at == len(QUEUE_COLUMNS[self.tab]) - 1:
+        if self.tab == QUEUED and at == STATUS:
             widget = Gtk.Box(spacing=8)
             bar = Gtk.ProgressBar(valign=Gtk.Align.CENTER)
             bar.set_size_request(80, -1)
@@ -554,7 +554,7 @@ class SiteManager(Dialog):
                 field = Gtk.Entry(hexpand=True, placeholder_text=common.SITE_HINTS[name], activates_default=True)
                 field.connect("changed", self.edited, name)
                 page.attach(Gtk.Label(label=label, xalign=0), 0, at, 1, 1)
-                page.attach(field, 1, at, 1, 1)
+                page.attach(self.with_button(field) if name in common.FILE_FIELDS else field, 1, at, 1, 1)
                 self.fields[name] = field
             self.tabs.append_page(page, Gtk.Label(label=title))
         self.problem = Gtk.Label(xalign=0, wrap=True)
@@ -573,6 +573,28 @@ class SiteManager(Dialog):
         added = len(draft.sites) > len(window.presenter.config.preferences.servers)
         self.reload(draft.sites[-1 if added else 0])
         self.open()
+
+    def with_button(self, field):
+        """Put a button for choosing a file beside a field."""
+        row = Gtk.Box(spacing=6)
+        self.browse = Gtk.Button(label="Browse…")
+        self.browse.connect("clicked", lambda _: self.choose_key())
+        row.append(field)
+        row.append(self.browse)
+        return row
+
+    def choose_key(self):
+        def chosen(dialog, result):
+            try:
+                path = dialog.open_finish(result).get_path()
+            except GLib.Error:
+                # The dialog was closed without choosing anything.
+                return
+            self.fields["key"].set_text(common.short_path(path))
+
+        dialog = Gtk.FileDialog(title="Choose a private key", modal=True)
+        dialog.set_initial_folder(Gio.File.new_for_path(common.key_folder(self.current["key"])))
+        dialog.open(self, None, chosen)
 
     def reload(self, select=None):
         self.loading = True
@@ -604,6 +626,7 @@ class SiteManager(Dialog):
             folder = getattr(self.current, name, "") if self.current and not site and name in ("local", "remote") else ""
             field.set_text(self.current[name] if site else folder)
             field.set_sensitive(site)
+        self.browse.set_sensitive(site)
         self.loading = False
         for name in ("Rename", "Delete"):
             self.buttons[name].set_sensitive(self.current is not None)
@@ -973,14 +996,35 @@ class MainWindow(Gtk.ApplicationWindow):
             grid.attach(Gtk.Label(label=f"{label}:", xalign=0), 0, row, 1, 1)
             grid.attach(box, 1, row, 1, 1)
             boxes[name] = box, values
+        texts = {}
+        for row, (name, label, hint, *_) in enumerate(TEXT_OPTIONS, len(TRANSFER_OPTIONS)):
+            field = texts[name] = Gtk.Entry(text=self.presenter.settings_text(name), placeholder_text=hint,
+                                            tooltip_text=hint, activates_default=True)
+            grid.attach(Gtk.Label(label=f"{label}:", xalign=0), 0, row, 1, 1)
+            grid.attach(field, 1, row, 1, 1)
+        problem = Gtk.Label(xalign=0, wrap=True)
+        problem.add_css_class("bbcp-problem")
+
+        def save():
+            try:
+                self.presenter.save_settings(
+                    {name: values[box.get_selected()] for name, (box, values) in boxes.items()},
+                    {name: field.get_text() for name, field in texts.items()})
+            except common.ERRORS as error:
+                problem.set_text(str(error))
+            else:
+                dialog.close()
+
         dialog.body.append(grid)
         dialog.body.append(Gtk.Label(label="These apply to transfers that you add from now on.", xalign=0))
+        dialog.body.append(problem)
         dialog.button("Cancel")
-        dialog.button("OK", lambda: dialog.answer(
-            self.presenter.guard(self.presenter.apply_settings),
-            {name: values[box.get_selected()] for name, (box, values) in boxes.items()}), True)
+        dialog.button("OK", save, True)
         dialog.open()
         return dialog
+
+    def later(self, work):
+        GLib.idle_add(lambda: work() and None)
 
     def close_window(self):
         self.close()

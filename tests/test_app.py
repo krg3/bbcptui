@@ -17,11 +17,12 @@ from bbcptui_app.gui.common import ACTIONS, FILE_MENU, MENUS, TOOLBAR, Presenter
 from bbcptui_app.gui.icons import ICONS
 from bbcptui_app.history import History, Record
 from bbcptui_app.panel import Panel, format_size
-from bbcptui_app.preferences import Bookmark, Config, FieldError, Server
+from bbcptui_app.core import TEXT_OPTIONS, Core
+from bbcptui_app.preferences import Bookmark, Config, FieldError, Server, parse_speed
 from bbcptui_app.transfers import DirectoryProgress, Entry, Location, Transfer, TransferQueue
 from bbcptui_app.ui import LineEdit, first_row, fit, fit_path
 
-FORM = {"name": "", "host": "", "port": "", "user": "", "remote": "", "local": "", "comment": ""}
+FORM = {"name": "", "host": "", "port": "", "user": "", "remote": "", "local": "", "comment": "", "key": ""}
 
 
 class Files(unittest.TestCase):
@@ -42,18 +43,107 @@ class Settings(Files):
 
     def test_settings_survive_saving(self):
         path = self.folder / "bbcptui.conf"
-        servers = (Server("a = b", "host", "me", 2222, "~/x y", "/local", "100% [mine]"), Server("other", "host2"))
+        servers = (Server("a = b", "host", "me", 2222, "~/x y", "/local", "100% [mine]", "~/.ssh/my key"), Server("other", "host2"))
         bookmarks = (Bookmark("pair", "/here", "me@host", "/there"), Bookmark("local", "/here"))
         Config(path).update(servers=servers, bookmarks=bookmarks, start_at_once=False)
         preferences = Config(path).preferences
         self.assertEqual((preferences.servers, preferences.bookmarks), (servers, bookmarks))
         self.assertFalse(preferences.start_at_once)
 
+    def test_private_keys(self):
+        key = self.folder / "id test"
+        key.write_text("-----BEGIN OPENSSH PRIVATE KEY-----\n")
+        key.chmod(0o600)
+        remote.check_key(key)
+        connections = remote.SharedConnections()
+        self.addCleanup(connections.close)
+        connections.use(Server("box", "box", key=str(key)))
+        options = connections.options("box")
+        self.assertIn("-oIdentitiesOnly=yes", options)
+        path = next(option for option in options if "IdentityFile" in option).partition("=")[2]
+        # bbcp splits its ssh command at spaces.
+        self.assertNotIn(" ", path)
+        self.assertEqual(Path(path).resolve(), key.resolve())
+        connections.use(Server("box", "box"))
+        self.assertFalse([option for option in connections.options("box") if "Identit" in option])
+
+        key.chmod(0o644)
+        with self.assertRaisesRegex(OSError, "chmod 600"):
+            remote.check_key(key)
+        for text, hint in (("ssh-ed25519 AAAA", "public key"), ("PuTTY-User-Key-File-3: x", "puttygen"), ("x", "not a")):
+            key.write_text(text)
+            with self.assertRaisesRegex(OSError, hint):
+                remote.check_key(key)
+        with self.assertRaisesRegex(OSError, "does not exist"):
+            remote.check_key(self.folder / "none")
+
+    def test_agent_socket(self):
+        connections = remote.SharedConnections()
+        self.addCleanup(connections.close)
+        self.assertFalse([option for option in connections.options("box") if "IdentityAgent" in option])
+        connections.agent = str(self.folder / "group containers" / "agent.sock")
+        path = next(option for option in connections.options("box") if "IdentityAgent" in option).partition("=")[2]
+        self.assertNotIn(" ", path)
+        self.assertEqual(os.readlink(path), connections.agent)
+        self.assertIn("no SSH agent at", connections.explain_login(None, "Permission denied."))
+        config = Config(self.folder / "conf")
+        with self.assertRaisesRegex(ValueError, "starts with"):
+            config.update(agent_socket="agent.sock")
+
+    def test_trusting_a_host_key(self):
+        known = self.folder / "ssh" / "known_hosts"
+        remote.HostKeyProblem("box", "", "ED25519 SHA256:x", b"box ssh-ed25519 AAAA\n", path=known).trust()
+        self.assertEqual(known.read_bytes(), b"box ssh-ed25519 AAAA\n")
+        known.write_bytes(b"other ssh-ed25519 BBBB")
+        remote.HostKeyProblem("box", "", "ED25519 SHA256:x", b"box ssh-ed25519 AAAA\n", path=known).trust()
+        self.assertEqual(known.read_bytes(), b"other ssh-ed25519 BBBB\nbox ssh-ed25519 AAAA\n")
+
+    def test_speed_limit(self):
+        for text, speed in (("10", 10 << 20), ("1.5M", 3 << 19), ("500 KiB/s", 500 << 10), ("1g", 1 << 30), (" ", None)):
+            self.assertEqual(parse_speed(text), speed)
+        for text in ("fast", "0", "-1", "2G", "10 20"):
+            with self.assertRaises(ValueError):
+                parse_speed(text)
+        path = self.folder / "conf"
+        queue = TransferQueue("/bin/true")
+        core = Core(queue, Config(path), History(self.folder / "history"))
+        parse = next(option[4] for option in TEXT_OPTIONS if option[0] == "speed_limit")
+        self.assertEqual(queue.speed_limit(), 0)
+        core.apply_settings(parse("4"))
+        self.assertEqual(queue.speed_limit(), 4 << 20)
+        core.apply_settings(parse(""))
+        self.assertEqual(queue.speed_limit(), 0)
+        # Turning it off keeps the number.
+        self.assertEqual(Config(path).preferences.speed_limit, 4 << 20)
+
+    def test_queue_size_includes_folders(self):
+        folder = self.folder / "photos"
+        (folder / "inner").mkdir(parents=True)
+        (folder / "a").write_bytes(b"x" * 1000)
+        (folder / "inner" / "b").write_bytes(b"x" * 24)
+        (folder / "link").symlink_to("a")
+        self.assertEqual(Location(str(folder)).measure(), (1024, {}))
+        (folder / "inner" / "film").write_bytes(b"x" * (2 << 20))
+        self.assertEqual(Location(f"{folder}/").measure(), ((2 << 20) + 1024, {"photos/inner/film": 2 << 20}))
+        queue = TransferQueue("/bin/true")
+        core = Core(queue, Config(self.folder / "conf"), History(self.folder / "history"))
+        self.assertEqual(core.queue_size, "")
+        queue.jobs = [mock.Mock(size=1 << 20), mock.Mock(size=None)]
+        self.assertTrue(core.queue_size.endswith(" +"))
+        queue.jobs = [mock.Mock(size=1 << 20), mock.Mock(size=1 << 20)]
+        self.assertEqual(core.queue_size, format_size(2 << 20))
+
+    def test_one_login_cannot_have_two_keys(self):
+        with self.assertRaises(FieldError) as caught:
+            Server("b", "box", key="~/b").check_against([Server("a", "box", key="~/a")])
+        self.assertEqual(caught.exception.field, "key")
+        Server("b", "box", key="~/a").check_against([Server("a", "box", key="~/a"), Server("c", "other")])
+
     def test_the_site_form(self):
         server = Server.from_form({**FORM, "host": "me@host", "port": "22"})
         self.assertEqual((server.name, server.login, server.address), ("host", "me@host", "me@host:22"))
         for field, value in (("host", ""), ("host", "a b"), ("host", "-oProxyCommand=x"), ("port", "x"), ("port", "0"),
-                             ("user", "a;b"), ("remote", "data"), ("remote", "~a b"), ("local", "here")):
+                             ("user", "a;b"), ("remote", "data"), ("remote", "~a b"), ("local", "here"), ("key", "id_rsa")):
             with self.assertRaises(FieldError) as caught:
                 Server.from_form({**FORM, "host": "host", field: value})
             self.assertEqual(caught.exception.field, field, value)
@@ -137,6 +227,20 @@ class Transfers(Files):
         progress.count(b"File /x/1 created; 5 bytes at 1.0 MB/s")
         progress.count(b"File /x/2 created; 5 bytes at 1.0 MB/s")
         self.assertEqual(progress.fraction, 0.5)
+
+    def test_progress_of_one_large_file_in_a_folder(self):
+        progress = DirectoryProgress()
+        progress.count(b"bbcp: Copying 6 files in 2 directories.")
+        progress.count(b"bbcp: Creating /video/show/small")
+        progress.count(b"File /video/show/small created; 100 bytes at 1.0 MB/s")
+        progress.count(b"bbcp: Creating /video/show/film.mkv")
+        progress.count(b"bbcp: 261216 13:07:02  50% done; 21.9 MB/s, avg 21.5 MB/s")
+        # The sizes can arrive late.
+        self.assertAlmostEqual(progress.fraction, 1.5 / 6)
+        progress.size, progress.sizes = 1000, {"show/film.mkv": 800}
+        self.assertAlmostEqual(progress.fraction, 0.5)
+        progress.count(b"File /video/show/film.mkv created; 800 bytes at 1.0 MB/s")
+        self.assertAlmostEqual(progress.fraction, 0.9)
 
     def test_history(self):
         path = self.folder / "state" / "history.jsonl"

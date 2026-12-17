@@ -76,9 +76,11 @@ On a Mac, `make macos` builds a self-contained `bbcp.app` and a disk image in `d
 
 ## Sites and bookmarks
 
-The Site Manager lists your servers with their bookmarks. Each site has a host, port, user, remote folder, local folder, and comment. Only the host is required. Blank fields use your SSH configuration, and a blank remote folder opens your home folder there. Press **N** for a new site, **E** to edit, **C** to copy, and **Delete** to remove.
+The Site Manager lists your servers with their bookmarks. Each site has a host, port, user, private key, remote folder, local folder, and comment. Only the host is required. Blank fields use your SSH configuration, and a blank remote folder opens your home folder there. Press **N** for a new site, **E** to edit, **C** to copy, and **Delete** to remove.
 
 A bookmark saves the two folders that are open. Press **B**, then **A** to add one. Opening it connects to its server if needed.
+
+A private key is for servers that need a certain one. The app then offers only that key and any that your SSH configuration names for the host. Leave it blank to let SSH choose as usual. Keys must be in OpenSSH format and readable only by you. If a key has a passphrase, unlock it first with `ssh-add`, because the app does not ask for it.
 
 ## Transfers and history
 
@@ -95,7 +97,7 @@ Files that the other side already has are not copied, and the app says so. Only 
 
 ## Servers
 
-Connections use `ssh` with your own keys and configuration. Passwords are not supported, and the server must already be a known host, so connect once from a terminal first. The app logs in once per server and shares that connection, which keeps browsing quick on distant servers. Server folders open in the background, and listings are reused for five minutes. **Ctrl+R** reads them again.
+Connections use `ssh` with your own keys and configuration. Passwords are not supported, and the app never accepts a host key by itself. If SSH does not know a server, the app shows the fingerprint of its key and asks whether to trust it. If the key is different from the saved one, it warns you, because somebody could be intercepting the connection, and replaces the saved key only if you say so. It saves keys in your own `known_hosts` and keeps the previous file as `known_hosts.old`. The app logs in once per server and shares that connection, which keeps browsing quick on distant servers. Server folders open in the background, and listings are reused for five minutes. **Ctrl+R** reads them again.
 
 Servers need GNU `find` for browsing. On connection, the app looks for `~/.bbcp` and then for `bbcp` on the PATH, and checks its version. If there is neither, it uploads one as `~/.bbcp`. It never replaces a file that is there. Use `--no-remote-install` to only check.
 
@@ -121,6 +123,12 @@ Open **F11** to change how new copies are made. Each copy keeps the settings it 
 | Compression | **On** or **Off** | On |
 | Verify | **Off**, **In transit**, or **Full** | In transit |
 | Streams | **4**, **8**, **16**, **32**, or **64** | 32 |
+| Speed limit | A speed such as **10** (MiB/s) or **500K**, or blank | Unlimited |
+| SSH agent socket | A path, or blank to let SSH choose | Blank |
+
+**Speed limit.** This applies to every copy that starts after you set it, and a running copy keeps its speed. The limit covers the file contents that bbcp sends. In the window, **Transfer > Limit Speed** turns it on and off and keeps the number.
+
+**SSH agent socket.** Set this if a password manager or another agent holds your keys, such as `~/.bitwarden-ssh-agent.sock`. Apps that start from the Dock or an application menu often do not see the `SSH_AUTH_SOCK` from your shell.
 
 **Folders.** Stream sends a folder in up to three steps:
 

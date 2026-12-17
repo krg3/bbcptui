@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import time
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .remote import RemoteBBCP, bbcp_ssh, command_error, ssh_command
 
@@ -18,6 +18,8 @@ HOST = re.compile(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9_][A-Za-z0-9_.-]*
 # at roughly 4 MiB/s per 100 ms of round-trip time, and on lossy links each
 # TCP stream slows sharply, so more parallel streams help.
 WINDOW = "4m"
+# Files below this size are copied before anyone looks at their progress.
+LARGE_ENOUGH = 1 << 20
 COMPRESSION_LEVEL = "1"
 CHECKSUM = "c32c"
 VERIFY_HASH = "sha256sum"
@@ -98,6 +100,36 @@ class Location:
             for path in paths:
                 os.chmod(path, int(mode, 8))
 
+    def measure(self):
+        """Return the size of the files in a folder, without links.
+
+        This is the total, and a dictionary with the size of every file of
+        1 MiB or more. Its paths start with the name of the folder.
+        """
+        parent, name = posixpath.split(self.path.rstrip("/"))
+        if self.host:
+            # Not every find can print sizes. awk needs the format, because it
+            # would round large numbers.
+            start = shlex.quote(f"./{name}/")
+            script = (f"cd -- {shlex.quote(parent or '/')} && export LC_ALL=C && find {start} -type f -exec ls -ln {{}} + | "
+                      f"awk '/^-/ {{ total += $5 }} $5 >= {LARGE_ENOUGH} && /^-/ {{ print }} "
+                      "END { printf \"%.0f\\n\", total }'")
+            *lines, total = os.fsdecode(self.run(script, timeout=600)).rstrip("\n").split("\n")
+            # Mode, links, owner, group, size, and three parts of the date.
+            rows = [line.split(None, 8) for line in lines]
+            return int(total), {posixpath.normpath(row[8]): int(row[4]) for row in rows if len(row) == 9}
+        total, sizes = 0, {}
+        for folder, _, names in os.walk(self.path):
+            for name in names:
+                with suppress(OSError):
+                    details = os.lstat(os.path.join(folder, name))
+                    if stat.S_ISREG(details.st_mode):
+                        total += details.st_size
+                        if details.st_size >= LARGE_ENOUGH:
+                            path = os.path.relpath(os.path.join(folder, name), self.path)
+                            sizes[posixpath.join(posixpath.basename(self.path.rstrip("/")), path)] = details.st_size
+        return total, sizes
+
     def preview(self, name, limit=65536):
         """Return the start of a file as text."""
         path = self.child(name).path
@@ -115,9 +147,9 @@ class Location:
         text = content[:limit].decode("utf-8", "replace")
         return text + (f"\n\nOnly the first {limit // 1024} KiB are shown." if len(content) > limit else "")
 
-    def run(self, script):
+    def run(self, script, timeout=30):
         result = subprocess.run(ssh_command(self.host, script), stdin=subprocess.DEVNULL,
-                                capture_output=True, timeout=30)
+                                capture_output=True, timeout=timeout)
         if result.returncode:
             raise OSError(command_error(result))
         return result.stdout
@@ -203,13 +235,19 @@ class DirectoryProgress(RateReader):
     # bbcp's verbose output also reports the indexed total and emits one
     # completion line per copied file.
     total_line = re.compile(rb"^bbcp: Copying (\d+) files?(?: and \d+ links?)? in ")
-    completion_line = re.compile(rb"^File .+ created; \d+ bytes at .*B/s")
+    completion_line = re.compile(rb"^File .+ created; (\d+) bytes at .*B/s")
 
     def __init__(self):
         self.position = 0
         self.partial_line = b""
         self.total = None
         self.completed = 0
+        self.completed_bytes = 0
+        # With protocol 1, the file that is being copied now.
+        self.current = None
+        # The size of everything, and of at least the larger files by path.
+        self.size = None
+        self.sizes = {}
 
     def update(self, fd, end, finished):
         # Read each record once, even if many small files finish between polls.
@@ -231,13 +269,32 @@ class DirectoryProgress(RateReader):
         match = self.total_line.match(line)
         if match:
             self.total = int(match[1])
-        elif self.completion_line.match(line):
-            self.completed += 1
+        elif line.startswith(b"bbcp: Creating "):
+            self.current, self.percent = os.fsdecode(line[15:].strip()), None
+        else:
+            match = self.completion_line.match(line)
+            if match:
+                self.completed += 1
+                self.completed_bytes += int(match[1])
+                if self.per_file:
+                    self.current = self.percent = None
+
+    @property
+    def current_size(self):
+        """The size of the file being copied, or 0 if it is small or unknown."""
+        parts = (self.current or "").split("/")
+        # The sizes have paths that start at the copied folder.
+        return next((self.sizes[path] for path in ("/".join(parts[at:]) for at in range(len(parts)))
+                     if path in self.sizes), 0)
 
     @property
     def fraction(self):
         if self.total and (self.per_file or self.percent is None) and self.total > 1:
-            return min(1.0, self.completed / self.total)
+            part = (self.percent or 0) / 100
+            if self.per_file and self.size:
+                return min(1.0, (self.completed_bytes + part * self.current_size) / self.size)
+            # Without sizes, every file counts the same.
+            return min(1.0, (self.completed + part) / self.total)
         return None if self.percent is None else min(1.0, self.percent / 100)
 
     def summary(self, running):
@@ -300,8 +357,10 @@ class Transfer:
     list_path: str = ""
     earlier_output: str = ""
     output_body: str = ""
-    # Size of a single file. Folders are not measured in advance.
+    # Folders are measured while they wait or are copied.
     size: int | None = None
+    # The larger files in a folder. See Location.measure.
+    file_sizes: dict = field(default_factory=dict)
     started: float = 0
     ended: float = 0
     fraction: float | None = None
@@ -312,6 +371,18 @@ class Transfer:
     sizes: tuple = ()
     # Replace files that are already there, and merge folders.
     overwrite: bool = False
+    # Bytes per second, or 0. Taken from the queue when the transfer starts.
+    speed_limit: int = 0
+
+    @property
+    def expected(self):
+        """The size of what bbcp copies in this phase, and of its files."""
+        if self.names:
+            return self.size, dict(zip(self.names, self.sizes))
+        if self.phase == "large":
+            sizes = [self.file_sizes.get(posixpath.normpath(path)) for path in self.large_files]
+            return None if None in sizes else sum(sizes), self.file_sizes
+        return self.size, self.file_sizes
 
     @property
     def mode(self):
@@ -323,6 +394,8 @@ class Transfer:
         parts.append("compressed" if self.compress else "uncompressed")
         parts.append(f"verify {self.verify.lower()}")
         parts.append(f"{self.streams} streams")
+        if self.speed_limit:
+            parts.append(f"limited to {self.speed_limit / (1 << 20):.2f} MiB/s")
         return ", ".join(parts)
 
     @property
@@ -387,6 +460,8 @@ class Transfer:
             args.extend(["-E", CHECKSUM])
         if self.overwrite:
             args.append("-f")
+        if self.speed_limit:
+            args.extend(["-x", str(self.speed_limit)])
         for option, host in (("-S", self.source.host), ("-T", self.target.host)):
             if host:
                 args.extend([option, bbcp_ssh(host, remote.executable(host))])
@@ -602,6 +677,8 @@ class TransferQueue:
         self.on_finish = lambda job: None
         # Called with each bbcp command line before it starts.
         self.on_command = lambda command: None
+        # Returns the limit for a transfer that is about to start.
+        self.speed_limit = lambda: 0
         self.active = None
         self.process = None
         self.log = None
@@ -683,6 +760,7 @@ class TransferQueue:
             end = os.fstat(fd).st_size
             output = os.fsdecode(os.pread(fd, 8192, max(0, end - 8192)))
             if self.directory_progress is not None:
+                self.directory_progress.size, self.directory_progress.sizes = job.expected
                 self.directory_progress.update(fd, end, finished is not None)
                 job.fraction, job.speed = self.directory_progress.fraction, self.directory_progress.speed
                 # A single file has no files to count.
@@ -768,6 +846,7 @@ class TransferQueue:
         try:
             if phase == "large" or job.names:
                 job.write_large_file_list()
+            job.speed_limit = self.speed_limit()
             command = job.command(self.binary, self.remote)
             self.on_command(command)
             receiver = self.remote.executable(job.directory.host) if job.directory.host else self.binary

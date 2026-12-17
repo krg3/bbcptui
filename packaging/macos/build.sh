@@ -4,7 +4,7 @@
 # Set VERSION for another version, and SIGN to the name of a signing identity.
 set -eu
 cd "$(dirname "$0")/../.."
-version=${VERSION:-1.9}
+version=${VERSION:-2.1}
 machine=$(uname -m)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

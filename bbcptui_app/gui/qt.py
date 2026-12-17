@@ -11,7 +11,7 @@ except ImportError:
 
 from ..preferences import FieldError
 from . import common
-from .common import ACTIONS, COLUMNS, LOCAL, LOG_STYLES, QUEUE_COLUMNS, QUEUED, REMOTE, TITLE, TRANSFER_OPTIONS, Presenter
+from .common import ACTIONS, COLUMNS, LOCAL, LOG_STYLES, QUEUE_COLUMNS, QUEUED, REMOTE, STATUS, TEXT_OPTIONS, TITLE, TRANSFER_OPTIONS, Presenter
 from .icons import svg
 
 Qt = QtCore.Qt
@@ -328,7 +328,7 @@ class QueueList(QtWidgets.QTreeWidget):
         self.customContextMenuRequested.connect(self.open_menu)
         self.itemDoubleClicked.connect(lambda *_: self.details())
         if tab == QUEUED:
-            self.setItemDelegateForColumn(len(QUEUE_COLUMNS[tab]) - 1, Progress(self))
+            self.setItemDelegateForColumn(STATUS, Progress(self))
 
     def show_rows(self, rows):
         if [id(row.item) for row in rows] != [id(row.item) for row in self.rows]:
@@ -345,7 +345,7 @@ class QueueList(QtWidgets.QTreeWidget):
             for column, text in enumerate(row.cells):
                 if item.text(column) != text:
                     item.setText(column, text)
-            item.setData(len(row.cells) - 1, FRACTION, row.fraction)
+            item.setData(STATUS, FRACTION, row.fraction)
 
     def chosen(self):
         return [self.rows[index.row()].item for index in self.selectionModel().selectedRows() if index.row() < len(self.rows)]
@@ -452,7 +452,7 @@ class SiteManager(QtWidgets.QDialog):
                 field = QtWidgets.QLineEdit()
                 field.setPlaceholderText(common.SITE_HINTS[name])
                 field.textEdited.connect(functools.partial(self.edited, name))
-                form.addRow(label, field)
+                form.addRow(label, self.with_button(field) if name in common.FILE_FIELDS else field)
                 self.fields[name] = field
             self.tabs.addTab(page, title)
         self.problem = QtWidgets.QLabel()
@@ -490,6 +490,24 @@ class SiteManager(QtWidgets.QDialog):
             draft.new()
         self.reload(draft.sites[-1] if len(draft.sites) > len(window.presenter.config.preferences.servers) else draft.sites[0])
 
+    def with_button(self, field):
+        """Put a button for choosing a file beside a field."""
+        row = QtWidgets.QWidget()
+        layout = QtWidgets.QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.browse = QtWidgets.QPushButton("Browse…")
+        self.browse.setAutoDefault(False)
+        self.browse.clicked.connect(self.choose_key)
+        layout.addWidget(field, 1)
+        layout.addWidget(self.browse)
+        return row
+
+    def choose_key(self):
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Choose a private key", common.key_folder(self.row["key"]))
+        if path:
+            self.fields["key"].setText(common.short_path(path))
+            self.edited("key", common.short_path(path))
+
     def reload(self, select=None):
         self.loading = True
         self.tree.clear()
@@ -519,6 +537,7 @@ class SiteManager(QtWidgets.QDialog):
             value = self.row[name] if site else getattr(self.row, name, "") if self.row and name in ("local", "remote") else ""
             field.setText(value)
             field.setEnabled(site)
+        self.browse.setEnabled(site)
         for name in ("Rename", "Delete"):
             self.buttons[name].setEnabled(self.row is not None)
         self.buttons["Duplicate"].setEnabled(site)
@@ -584,6 +603,7 @@ class SiteManager(QtWidgets.QDialog):
 class Settings(QtWidgets.QDialog):
     def __init__(self, window):
         super().__init__(window)
+        self.presenter = window.presenter
         self.setWindowTitle("Settings")
         self.setMinimumWidth(560)
         form = QtWidgets.QFormLayout()
@@ -597,6 +617,15 @@ class Settings(QtWidgets.QDialog):
             box.setCurrentIndex(values.index(getattr(preferences, name)))
             form.addRow(f"{label}:", box)
             self.choices[name] = (box, values)
+        self.texts = {}
+        for name, label, hint, *_ in TEXT_OPTIONS:
+            field = self.texts[name] = QtWidgets.QLineEdit(self.presenter.settings_text(name))
+            field.setPlaceholderText(hint)
+            field.setToolTip(hint)
+            form.addRow(f"{label}:", field)
+        self.problem = QtWidgets.QLabel()
+        self.problem.setWordWrap(True)
+        self.problem.setStyleSheet("color: #d64541")
         note = QtWidgets.QLabel("These apply to transfers that you add from now on.")
         Button = QtWidgets.QDialogButtonBox.StandardButton
         buttons = QtWidgets.QDialogButtonBox(Button.Ok | Button.Cancel)
@@ -605,11 +634,18 @@ class Settings(QtWidgets.QDialog):
         layout = QtWidgets.QVBoxLayout(self)
         layout.addLayout(form)
         layout.addWidget(note)
+        layout.addWidget(self.problem)
         layout.addWidget(buttons)
 
-    @property
-    def values(self):
-        return {name: values[box.currentIndex()] for name, (box, values) in self.choices.items()}
+    def accept(self):
+        try:
+            self.presenter.save_settings(
+                {name: values[box.currentIndex()] for name, (box, values) in self.choices.items()},
+                {name: field.text() for name, field in self.texts.items()})
+        except common.ERRORS as error:
+            self.problem.setText(str(error))
+        else:
+            super().accept()
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -840,9 +876,10 @@ class MainWindow(QtWidgets.QMainWindow):
         SiteManager(self, draft).exec()
 
     def open_settings(self):
-        dialog = Settings(self)
-        if dialog.exec():
-            self.presenter.apply_settings(dialog.values)
+        Settings(self).exec()
+
+    def later(self, work):
+        QtCore.QTimer.singleShot(0, work)
 
     def close_window(self):
         self.close()

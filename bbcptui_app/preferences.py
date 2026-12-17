@@ -14,9 +14,26 @@ VERIFY_MODES = ("Off", "In transit", "Full")
 # hosts have version 2 of its protocol.
 STREAM_COUNTS = (4, 8, 16, 32, 64)
 LARGE_FILE_MIB = (1, 4, 16, 64, 256)
+# The limits that bbcp accepts.
+SLOWEST, FASTEST = 1 << 10, 1 << 30
 NAME_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 # Folders on a server that only it can expand.
 HOME_PATH = re.compile(r"~[A-Za-z0-9_.-]*(/.*)?")
+
+
+def parse_speed(text):
+    """Read bytes per second, where a number alone means MiB. Blank is None."""
+    text = text.strip()
+    if not text:
+        return None
+    match = re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*(?:([kmg])(?:i?b)?)?(?:/s)?", text, re.IGNORECASE)
+    if not match:
+        raise ValueError("Enter a speed such as 10 for 10 MiB per second, 500K, or 1.5M")
+    unit = {"k": 1 << 10, "m": 1 << 20, "g": 1 << 30}[(match[2] or "m").lower()]
+    speed = int(float(match[1].replace(",", ".")) * unit)
+    if not SLOWEST <= speed <= FASTEST:
+        raise ValueError("The speed limit can be from 1 KiB to 1 GiB per second")
+    return speed
 
 
 class FieldError(ValueError):
@@ -36,9 +53,11 @@ class Server:
     remote: str = ""
     local: str = ""
     comment: str = ""
+    # A private key file. Blank leaves the choice to SSH.
+    key: str = ""
 
     def __post_init__(self):
-        for field in ("name", "host", "user", "remote", "local", "comment"):
+        for field in ("name", "host", "user", "remote", "local", "comment", "key"):
             value = getattr(self, field)
             if any(not char.isprintable() for char in value):
                 raise FieldError(field, "Only printable characters can be used here.")
@@ -56,6 +75,18 @@ class Server:
             raise FieldError("remote", "Start with / or ~, or leave this blank.")
         if self.local and not self.local.startswith(("/", "~")):
             raise FieldError("local", "Start with / or ~, or leave this blank.")
+        if self.key and not self.key.startswith(("/", "~")):
+            raise FieldError("key", "Start with / or ~, or leave this blank.")
+
+    def check_against(self, others):
+        """Refuse another way to reach a login that a site already has.
+
+        Transfers and bookmarks identify a site by its login alone.
+        """
+        for other in others:
+            for field, what in (("port", "port"), ("key", "private key")):
+                if other.login == self.login and getattr(other, field) != getattr(self, field):
+                    raise FieldError(field, f"“{other.name}” has the same login with another {what}.")
 
     @property
     def login(self):
@@ -127,6 +158,16 @@ class Preferences:
     verify: str = "In transit"
     streams: int = 32
     large_file_mib: int = 16
+    agent_socket: str = ""
+    limit_speed: bool = False
+    # Bytes per second, kept while the limit is off.
+    speed_limit: int = 10 << 20
+
+    def __post_init__(self):
+        if self.agent_socket and (not self.agent_socket.startswith(("/", "~")) or not self.agent_socket.isprintable()):
+            raise ValueError("The SSH agent socket has to be a path that starts with / or ~")
+        if not SLOWEST <= self.speed_limit <= FASTEST:
+            raise ValueError("The speed limit can be from 1 KiB to 1 GiB per second")
 
 
 def choice(parser, key, choices, default):
@@ -194,6 +235,9 @@ class Config:
                 verify=choice(parser, "verify", VERIFY_MODES, Preferences.verify),
                 streams=stream_count(parser),
                 large_file_mib=whole_number(parser, "large_file_mib", LARGE_FILE_MIB, Preferences.large_file_mib),
+                agent_socket=parser.get("preferences", "agent_socket", fallback="").strip(),
+                limit_speed=parser.getboolean("preferences", "limit_speed", fallback=False),
+                speed_limit=parser.getint("preferences", "speed_limit", fallback=Preferences.speed_limit),
             )
         except (KeyError, ValueError, configparser.Error) as error:
             self.load_error(error)
@@ -219,6 +263,9 @@ class Config:
             "verify": preferences.verify,
             "streams": str(preferences.streams),
             "large_file_mib": str(preferences.large_file_mib),
+            "agent_socket": preferences.agent_socket,
+            "limit_speed": str(preferences.limit_speed).lower(),
+            "speed_limit": str(preferences.speed_limit),
         }
         for index, server in enumerate(preferences.servers, 1):
             parser[f"server {index}"] = server.form

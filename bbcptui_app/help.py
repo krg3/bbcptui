@@ -55,7 +55,7 @@ X             Clear the list of failed or completed copies
 
 SITES AND SECURITY
 
-Connections use ssh, with your own keys, configuration, and known hosts. Connect once with ssh in a terminal if a server is new to you. Passwords are not supported.
+Connections use ssh, with your own keys, configuration, and known hosts. A site can have a private key of its own. If a key has a passphrase, unlock it with ssh-add first. If ssh does not know a server, or its host key has changed, you see the fingerprint and decide. Passwords are not supported.
 
 Servers need GNU find for browsing. If a Linux server has no bbcp, the app uploads one as ~/.bbcp. It never replaces one that is there. Run "make remote-bbcp" once to build the programs it uploads.
 
@@ -68,6 +68,8 @@ Folders       Stream sends small files as one tar archive and large ones with bb
 Compression   Saves time on slow links if the data compresses.
 Verify        In transit detects damage on the way. Full also compares SHA-256 sums of the files on both hosts afterwards.
 Streams       The most parallel connections. With protocol 2, bbcp finds the best number up to this.
+Speed limit   Such as 10 for 10 MiB per second, or 500K. It applies to each copy that starts afterwards. Blank is unlimited.
+SSH agent     The socket of the agent that holds your keys, such as the one of a password manager. Blank lets SSH choose.
 
 Options apply to copies added afterwards.
 

@@ -5,7 +5,7 @@ import textwrap
 import time
 
 from . import sites
-from .core import LOCAL, REMOTE, TRANSFER_OPTIONS, Core, format_time, reason, time_left
+from .core import LOCAL, REMOTE, TEXT_OPTIONS, TRANSFER_OPTIONS, Core, format_speed, format_time, reason, time_left
 from .help import HELP
 from .history import Record
 from .panel import count, format_date, format_size
@@ -31,6 +31,8 @@ OPTIONS = (
     *TRANSFER_OPTIONS,
     ("theme", THEMES, "Theme", {}, {}),
 )
+TYPED = {name: (hint, show, parse) for name, _, hint, show, parse in TEXT_OPTIONS}
+OPTIONS += tuple((name, None, label, {}, {}) for name, label, *_ in TEXT_OPTIONS)
 
 
 class App(Core):
@@ -42,6 +44,8 @@ class App(Core):
         self.offsets = [0, 0, 0, 0]
         self.filtering = None
         self.page = 10
+        # Host keys to ask about, as soon as no other dialog is open.
+        self.questions = []
         super().__init__(queue, config, history)
         self.ui = Screen(window, config.preferences.theme, mouse_enabled)
         self.ui.background = self.background
@@ -56,6 +60,9 @@ class App(Core):
 
     def entered(self, side):
         self.focus = self.last_pane = side
+
+    def ask_host_key(self, problem, trust):
+        self.questions.append((problem, trust))
 
     def bookmark_here(self):
         """Ask for a name and save the open folders. Returns whether it was done."""
@@ -137,26 +144,38 @@ class App(Core):
             preferences = self.config.preferences
             items = []
             for name, _, label, shown, details in OPTIONS:
+                if name in TYPED:
+                    hint, show, _ = TYPED[name]
+                    items.append((f"{label:<18}{show(preferences) or 'Not set'}", hint))
+                    continue
                 value = getattr(preferences, name)
-                items.append((f"{label:<14}{shown.get(value, value)}", details.get(value, "")))
+                items.append((f"{label:<18}{shown.get(value, value)}", details.get(value, "")))
             key, index = self.ui.choose(
                 "Options", items, index, (("←→", "Change", curses.KEY_RIGHT),),
-                (" ", curses.KEY_LEFT, curses.KEY_RIGHT, curses.KEY_F11), width=96,
+                (" ", curses.KEY_LEFT, curses.KEY_RIGHT, curses.KEY_F11), width=104,
             )
             if key in (ESC, curses.KEY_F11):
                 return
-            name, choices, *_ = OPTIONS[index]
+            name, choices, label, *_ = OPTIONS[index]
+            if name in TYPED:
+                hint, show, parse = TYPED[name]
+                text = self.ui.ask(label, hint, show(preferences), "Save")
+                try:
+                    if text is not None:
+                        self.apply_settings(parse(text))
+                except ERRORS as error:
+                    self.fail(error)
+                    self.ui.show_text(label, str(error))
+                continue
             step = -1 if key == curses.KEY_LEFT else 1
             value = choices[(choices.index(getattr(preferences, name)) + step) % len(choices)]
             try:
-                self.config.update(**{name: value})
+                self.apply_settings({name: value})
             except ERRORS as error:
                 self.fail(error)
                 return
             if name == "theme":
                 self.ui.set_theme(value)
-            elif name == "remote_cache":
-                self.cache.set_enabled(value)
             elif name == "start_at_once":
                 self.queue.enabled = value
 
@@ -212,6 +231,10 @@ class App(Core):
             parts.append("Ready" if self.queue.enabled else "■ Queue stopped")
         if waiting:
             parts.append(f"{waiting} waiting")
+        if self.queue.jobs:
+            parts.append(f"{self.queue_size} in total")
+        if self.speed_limit:
+            parts.append(f"limit {format_speed(self.speed_limit)}")
         text = " · ".join(parts)
         ui.draw(0, columns - text_width(text) - 1, text, "bar strong" if job else "bar")
         if self.site:
@@ -444,6 +467,11 @@ class App(Core):
             self.ui.mouse.clear()
             self.background()
             self.ui.window.refresh()
+            if self.questions:
+                problem, trust = self.questions.pop(0)
+                if self.ui.confirm("Host key", problem.question, "Replace it" if problem.changed else "Trust it"):
+                    trust()
+                continue
             key = self.ui.read_key()
             if key is None:
                 continue

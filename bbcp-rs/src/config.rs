@@ -9,6 +9,7 @@ use crate::checksum::{unhex, Kind};
 use crate::getopt::Getopt;
 use crate::msg::{self, fail, io_fail, show, Fail, Res};
 use crate::sys;
+use crate::v2::route::{self, ANY, DIRECT};
 use crate::wire::{hide_spaces, restore_spaces, VERSION};
 
 pub const MAX_STREAMS: i64 = 64;
@@ -211,6 +212,8 @@ pub struct Offer {
     /// Fail rather than fall back to protocol 1.
     pub required: bool,
     pub most_streams: usize,
+    /// The ways to connect that may be used. See `v2::route`.
+    pub routes: u8,
 }
 
 /// Starts the token when an offer follows the arguments. To bbcp 17.12 it is
@@ -220,8 +223,8 @@ const OFFER_TOKEN: &str = "v2-";
 impl Offer {
     pub fn encode(&self) -> Vec<u8> {
         format!(
-            "v2 {} {} {} {}\n", crate::checksum::hex(&self.key), u8::from(self.peer_ready),
-            u8::from(self.required), self.most_streams
+            "v2 {} {} {} {} {}\n", crate::checksum::hex(&self.key), u8::from(self.peer_ready),
+            u8::from(self.required), self.most_streams, self.routes
         ).into_bytes()
     }
 
@@ -236,6 +239,8 @@ impl Offer {
             peer_ready: fields.next()? == b"1",
             required: fields.next()? == b"1",
             most_streams: integer(fields.next()?, 10).filter(|count| (1..=MAX_STREAMS).contains(count))? as usize,
+            // A control process without this cannot help with other routes.
+            routes: fields.next().and_then(|routes| integer(routes, 10)).map_or(DIRECT, |routes| routes as u8 & ANY),
         })
     }
 }
@@ -303,6 +308,8 @@ pub struct Config {
     pub token: String,
     /// Protocol 1 or 2 if chosen with -X. Otherwise the best both ends have.
     pub protocol: Option<u8>,
+    /// The ways to connect that the user allows.
+    pub routes: u8,
     /// What an agent needs for protocol 2, if the control process offers it.
     pub offer: Option<Offer>,
     /// Upper limit for protocol 2, which finds the best number by itself.
@@ -376,7 +383,7 @@ impl Config {
             sink_command: ssh, source_args: Vec::new(), sink_args: Vec::new(), time_limit: 0,
             verbose: false, very_verbose: false, direct_source: false, direct_sink: false,
             window: 131072, max_window: 0, fixed_window: false, rate_limit: 0,
-            token: String::new(), protocol: None, offer: None, most_streams: MAX_STREAMS as usize, fsync: false, fsync_dir: false, reverse: false, ports: None,
+            token: String::new(), protocol: None, routes: ANY, offer: None, most_streams: MAX_STREAMS as usize, fsync: false, fsync_dir: false, reverse: false, ports: None,
             ipv4: false, source_ipv4: false, sink_ipv4: false, symlinks: Symlinks::Ignore,
             readable_only: false, sources: Vec::new(), target: None, mode_given: false,
             config_depth: 0,
@@ -588,6 +595,10 @@ impl Config {
                 self.streams = bounded("streams", text, 10, 1, MAX_STREAMS)? as usize;
                 self.most_streams = self.streams;
             }
+            b'=' => match route::parse(text) {
+                Some(routes) => self.routes = routes,
+                None => return fail(1, "Config", format_args!("Invalid path - {}", show(text))),
+            },
             b'X' => self.protocol = Some(bounded("protocol", text, 10, 1, 2)? as u8),
             b'S' | b'T' => {
                 let (command, args) = if letter == b'S' {
@@ -968,7 +979,7 @@ mod tests {
     fn agent(config: &Config, role: Role) -> Config {
         let mut text = config.agent_options().unwrap();
         text.extend(b" -H host:5031\n/data/file\n\0");
-        text.extend(Offer { key: [7; 32], peer_ready: true, required: false, most_streams: 9 }.encode());
+        text.extend(Offer { key: [7; 32], peer_ready: true, required: false, most_streams: 9, routes: 6 }.encode());
         Config::for_agent(role, &mut text.as_slice()).unwrap()
     }
 
@@ -1010,7 +1021,7 @@ mod tests {
         assert_eq!(sink.base.as_deref(), Some(b"/my dir/".as_slice()));
         assert_eq!(sink.callback, Some(("host".into(), 5031)));
         assert_eq!(sink.token, config.token);
-        assert_eq!(sink.offer, Some(Offer { key: [7; 32], peer_ready: true, required: false, most_streams: 9 }));
+        assert_eq!(sink.offer, Some(Offer { key: [7; 32], peer_ready: true, required: false, most_streams: 9, routes: 6 }));
         assert_eq!(sink.checks, config.checks);
         assert_eq!(sink.target.unwrap().path, b"/data/file");
     }

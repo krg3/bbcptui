@@ -9,6 +9,7 @@ import json
 import os
 import posixpath
 import time
+import unicodedata
 from dataclasses import dataclass, replace
 
 from ..core import (
@@ -19,8 +20,10 @@ from ..panel import count, file_type, format_date, format_size
 from ..preferences import FieldError, Server
 from ..tasks import ERRORS
 from ..transfers import Location, Transfer
+from ..watch.control import COLUMNS as WATCH_COLUMNS
+from ..watch.control import NOTICE_FIELDS, WATCH_FIELDS, Control
 
-__all__ = ["LOCAL", "REMOTE", "TEXT_OPTIONS", "TRANSFER_OPTIONS"]
+__all__ = ["NOTICE_FIELDS", "WATCH_COLUMNS", "WATCH_FIELDS", "LOCAL", "REMOTE", "TEXT_OPTIONS", "TRANSFER_OPTIONS"]
 TITLE = "bbcp"
 TICK = 100
 QUEUED, FAILED, SUCCEEDED = range(3)
@@ -56,10 +59,12 @@ ACTIONS = {
     "cancel": Action("Cancel Current Transfer", "Ctrl+.", "cancel"),
     "limit": Action("Limit Speed", "Ctrl+L", "limit", toggle=True),
     "set_limit": Action("Set Speed Limit…", icon="set_limit"),
+    "watch": Action("Watched Folders…", icon="watch"),
     "transfer": Action("Transfer Selected Files", "Ctrl+T", "upload"),
     "enqueue": Action("Add Files to Queue", "Ctrl+Shift+T", "enqueue_upload"),
     "disconnect": Action("Disconnect", "Ctrl+D", "disconnect"),
     "reconnect": Action("Reconnect", "Ctrl+R", "reconnect"),
+    "update_server": Action("Update bbcp on Server…", icon="update_server"),
     "add_bookmark": Action("Add Bookmark…", "Ctrl+B", "add_bookmark"),
     "manage_bookmarks": Action("Manage Bookmarks…", icon="bookmark"),
     "view": Action("View", icon="view"),
@@ -76,8 +81,8 @@ MENUS = (
     ("Edit", ("make_folder", "rename", "permissions", "delete", None, "copy_address", None, "settings")),
     ("View", ("refresh", None, "show_quickconnect", "show_log", "show_local_tree", "show_remote_tree", "show_queue",
               None, "filter", "compare", "sync", "hidden")),
-    ("Transfer", ("transfer", "enqueue", None, "process", "cancel", None, "limit", "set_limit")),
-    ("Server", ("disconnect", "reconnect")),
+    ("Transfer", ("transfer", "enqueue", None, "process", "cancel", None, "limit", "set_limit", None, "watch")),
+    ("Server", ("disconnect", "reconnect", None, "update_server")),
     ("Bookmarks", ("add_bookmark", "manage_bookmarks")),
     ("Help", ("about",)),
 )
@@ -151,6 +156,7 @@ class Window:
     def show_text(self, title, text): ...
     def open_sites(self, draft): ...
     def open_settings(self): ...
+    def open_watch(self, control): ...
     def set_clipboard(self, text): ...
     def close_window(self): ...
 
@@ -431,6 +437,9 @@ class Presenter(Core):
             return self.queue.has_work
         if name == "disconnect":
             return self.site is not None
+        if name == "update_server":
+            return self.site is not None and self.panels[REMOTE].location is not None and not (
+                self.site.login in self.queue.remote.checking or self.queue.active)
         if name == "reconnect":
             return self.last_site is not None
         if name == "save_site":
@@ -527,6 +536,9 @@ class Presenter(Core):
 
     def do_reconnect(self):
         self.connect(self.last_site)
+
+    def do_update_server(self):
+        self.window.confirm("Update bbcp on Server", self.update_question, "Update", self.guard(self.update_bbcp))
 
     def do_sites(self):
         self.window.open_sites(SiteDraft(self.config.preferences))
@@ -729,6 +741,9 @@ class Presenter(Core):
     def do_settings(self):
         self.window.open_settings()
 
+    def do_watch(self):
+        self.window.open_watch(Control(self.config.preferences.servers))
+
     def do_limit(self):
         self.apply_settings({"limit_speed": not self.speed_limit})
 
@@ -774,6 +789,32 @@ def parents(path):
     """The folders from the root to a path, for opening a tree at it."""
     names = [name for name in path.split("/") if name]
     return ["/" + posixpath.join(*names[:at]) if at else "/" for at in range(len(names) + 1)]
+
+
+class TypeAhead:
+    """Finds names by their first letters while somebody types."""
+
+    # Seconds after which the next letter starts a new search.
+    pause = 1.0
+
+    def __init__(self):
+        self.typed, self.last = "", 0
+
+    @property
+    def typing(self):
+        return bool(self.typed) and time.monotonic() - self.last < self.pause
+
+    def find(self, letter, names, current):
+        """The row to go to after a letter, or None. `current` can be -1."""
+        fold = lambda text: unicodedata.normalize("NFC", text).casefold()
+        self.typed = (self.typed if self.typing else "") + fold(letter)
+        self.last = time.monotonic()
+        # The same letter again goes to the next name that starts with it.
+        again = len(set(self.typed)) == 1
+        wanted = self.typed[0] if again else self.typed
+        start = current + 1 if again else max(0, current)
+        rows = [*range(start, len(names)), *range(min(start, len(names)))]
+        return next((at for at in rows if fold(names[at]).startswith(wanted)), None)
 
 
 def key_folder(path):

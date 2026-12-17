@@ -66,6 +66,7 @@ ICONS = {
     "cancel": line("M6 6l12 12M18 6L6 18", RED, 3.2),
     "disconnect": SERVER + shape("circle", cx=17, cy=17, r=6, fill="#ffffff") + line("M14.500 14.500l5 5M19.500 14.500l-5 5", RED, 2.4),
     "reconnect": SERVER + shape("circle", cx=17, cy=17, r=6, fill="#ffffff") + line("M14 17l2.200 2.300 4-4.500", GREEN, 2.4),
+    "update_server": SERVER + shape("circle", cx=17, cy=17, r=6, fill="#ffffff") + line("M17 20.500v-7M14 16l3-3 3 3", BLUE, 2.4),
     "filter": solid("M3 4h18l-7 8.500V20l-4-2v-5.500z", AMBER),
     "compare": box(3, 4, 8, 16, BLUE) + box(13, 4, 8, 16, GREEN) + line("M5 9h4M5 13h4M15 9h4", "#ffffff", 1.6),
     "sync": line("M5 9h13M14.500 5L18.500 9l-4 4", BLUE, 2.2) + line("M19 16H6M9.500 12.500L5.500 16l4 4", GREEN, 2.2),
@@ -90,6 +91,8 @@ ICONS = {
                    + line("M12 15.500v2", "#ffffff", 1.6),
     "settings": line("M4 7h16M4 12h16M4 17h16", GRAY, 2) + circle(9, 7, 2.6, BLUE) + circle(15.5, 12, 2.6, BLUE)
                 + circle(7.5, 17, 2.6, BLUE),
+    "watch": solid(FOLDER, AMBER) + solid("M8 16.500C10 13.500 12 12.500 15 12.500S20 13.500 22.500 16.500C20 19.500 18 20.500 15 20.500S10 19.500 8 16.500z", "#ffffff")
+             + circle(15.2, 16.5, 2.6, BLUE),
     "limit": GAUGE,
     "set_limit": GAUGE + badge("M14.500 17h5", BLUE),
     "quickconnect": window(box(5, 6, 14, 3, BLUE, .8)),

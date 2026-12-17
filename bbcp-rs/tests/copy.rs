@@ -631,3 +631,41 @@ fn encryption_can_be_required() {
     }
     fails(&dir, &["-u", "s", &source, "dst/a"], "-X 2 cannot be used with -u");
 }
+
+/// A stand-in for ssh, which also prints what a login script would.
+fn login(dir: &Dir, program: &str) -> String {
+    let script = dir.write("login", format!("#!/bin/sh\necho Welcome\nexec {program} \"$@\"\n").as_bytes());
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+#[test]
+fn copies_go_through_ssh_if_ports_are_blocked() {
+    let dir = Dir::with("2");
+    dir.write("src/large", &data(9_000_000));
+    (0..40).for_each(|number| {
+        dir.write(&format!("src/{number}"), &data(number * 700));
+    });
+    ["there", "one", "two"].iter().for_each(|name| fs::create_dir(dir.0.join(name)).unwrap());
+    let login = login(&dir, NEW);
+    let (there, back) = (format!("localhost:{}", dir.path("there")), format!("localhost:{}", dir.path("there/src")));
+    let text = succeeds(&dir, &["--path", "ssh", "-v", "-T", &login, "-A", "-r", "src", &there]);
+    assert!(text.contains("through ssh"), "{text}");
+    // The source listens, and then the sink does.
+    succeeds(&dir, &["--path", "ssh", "-z", "-S", &login, "-A", "-r", &back, &dir.path("one")]);
+    succeeds(&dir, &["--path", "ssh", "-S", &login, "-A", "-r", &back, &dir.path("two")]);
+    for copy in ["there/src", "one/src", "two/src"] {
+        assert!(dir.read(&format!("{copy}/large")) == data(9_000_000), "{copy}");
+        assert!(dir.read(&format!("{copy}/39")) == data(39 * 700), "{copy}");
+    }
+}
+
+#[test]
+fn a_copy_fails_if_its_only_route_does() {
+    let dir = Dir::with("2");
+    dir.write("a", b"x");
+    let login = login(&dir, NEW);
+    // Without a firewall or an address from ssh, nobody meets anybody.
+    fails(&dir, &["--path", "punch", "-T", &login, "a", &format!("localhost:{}", dir.path("b"))], "unable to connect to port");
+    assert!(!dir.exists("b"));
+}

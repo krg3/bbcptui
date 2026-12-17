@@ -42,6 +42,15 @@ The code is in `src/v2`.
 
 **Encryption.** Every connection runs a Noise handshake (`Noise_NNpsk0_25519_AESGCM_SHA256`) with that key. This covers file contents, names, and commands. Altered data closes the stream.
 
+**Getting around firewalls.** The code is in `src/v2/route.rs` and `src/relay.rs`. The agent that connects tries the listener's port first. If that is refused, or does not work within 1.5 seconds, it also tries:
+
+| Route | How |
+| --- | --- |
+| Punching | It prints a pair of ports, which the control process passes to the listener over ssh. Both agents then connect to each other from these ports at once (TCP simultaneous open), so each firewall sees an outgoing connection. The listener takes the other side's address from `SSH_CONNECTION`. Three pairs are tried. A router that changes the port of outgoing connections defeats this. |
+| ssh | After 5 more seconds, the control process runs `bbcp RLY port` on the remote host over ssh, and joins that with the local agent. Every stream gets a login of its own with `-oControlPath=none`, because streams in one connection would share its speed. If that fails, they use the command from `-S` or `-T` as it is. At most 8 streams are used. |
+
+The first route that completes the encrypted handshake is kept for all streams. `--path` allows only one of them. A listener that can do this says `Routes: 1` in its port line. With older versions, only the direct route is used. Protocol 1 has no other routes.
+
 **Connections.** One connection carries control messages. The others carry blocks, each marked with its file and offset. The sink confirms every block it has written. If a stream fails or makes no progress for 10 seconds or more, its unconfirmed blocks go out on others and a new stream replaces it. Losing the control connection ends the copy.
 
 **Adapting.** The source measures the confirmed rate in rounds of about six round trips, and adjusts:

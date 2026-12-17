@@ -17,7 +17,9 @@ use crate::debug;
 use crate::link::PEER_GONE;
 use crate::msg::{self, fail, io_fail, say, show, Fail, Res};
 use crate::net::{own_name, words};
+use crate::relay::{self, Place};
 use crate::sys;
+use crate::v2::route::DIRECT;
 
 /// How long the second agent may take to report its side of a failure.
 const GRACE: Duration = Duration::from_secs(3);
@@ -161,9 +163,8 @@ impl Agent {
         Ok(())
     }
 
-    /// Read the port the first agent listens on, the name it goes by, and
-    /// whether it speaks protocol 2.
-    fn callback(&mut self) -> Res<(u16, Option<String>, bool)> {
+    /// Read what the first agent says about itself.
+    fn callback(&mut self) -> Res<Callback> {
         let mut line = Vec::new();
         let output = self.output.as_mut().expect("not taken yet");
         while output.read_until(b'\n', &mut line).is_ok_and(|read| read > 0) {
@@ -174,7 +175,10 @@ impl Agent {
                         [b"Host:", host, ..] => Some(show(host)),
                         _ => None,
                     };
-                    return Ok((port, host, rest.ends_with(&[b"Proto:", b"2"])));
+                    return Ok(Callback {
+                        port, host, protocol_2: rest.ends_with(&[b"Proto:", b"2"]),
+                        routes: rest.contains(&&b"Routes:"[..]),
+                    });
                 }
             }
             line.clear();
@@ -191,6 +195,49 @@ impl Agent {
             }
         };
         fail(code.unwrap_or(255), "Protocol", format_args!("bbcp unexpectedly terminated on {}", self.name))
+    }
+}
+
+/// Where the first agent listens, and what it can do.
+struct Callback {
+    port: u16,
+    /// The name it goes by.
+    host: Option<String>,
+    protocol_2: bool,
+    /// It can also connect in the ways of `v2::route`.
+    routes: bool,
+}
+
+/// Passes requests of the connecting agent on, if it cannot reach the listener.
+struct Helper<'a> {
+    /// The input of the listener.
+    listener: &'a ChildStdin,
+    /// Both hosts, the listener's first.
+    places: [Place; 2],
+    port: u16,
+    /// Where the listener finds the other agent. `-` is where its login came from.
+    host: String,
+    used: bool,
+}
+
+impl Helper<'_> {
+    fn tell(&mut self, text: &str) {
+        debug!("telling the listener: {text}");
+        // If this fails, the agent is gone and `wait` sees that.
+        let _ = self.listener.write_all(format!("{text}\n").as_bytes());
+    }
+
+    fn request(&mut self, request: &[&[u8]]) {
+        match request {
+            [b"Punch:", theirs, ours] => self.tell(&format!("punch {} {} {}", self.host, show(theirs), show(ours))),
+            [b"Ssh:", port] => {
+                let Ok(port) = show(port).parse() else { return };
+                self.tell("ssh");
+                let [far, near] = self.places.clone();
+                relay::join([(far, self.port), (near, port)], !std::mem::replace(&mut self.used, true));
+            }
+            _ => {}
+        }
     }
 }
 
@@ -232,8 +279,9 @@ impl Reports {
     }
 }
 
-/// Read what the sink reports: checksums, then the totals.
-fn read_totals(mut output: impl BufRead, host: &str, reports: &mut Reports) -> Totals {
+/// Read what an agent prints. The sink reports checksums, then the totals. The
+/// agent that connects can have requests.
+fn read_totals(mut output: impl BufRead, host: &str, reports: &mut Reports, mut helper: Option<Helper>) -> Totals {
     let mut totals = Totals { files: 0, bytes: 0 };
     let mut line = Vec::new();
     while output.read_until(b'\n', &mut line).is_ok_and(|read| read > 0) {
@@ -245,6 +293,8 @@ fn read_totals(mut output: impl BufRead, host: &str, reports: &mut Reports) -> T
         } else if let [b"200", b"End:", files, bytes] = words(text)[..] {
             totals.files = show(files).parse().unwrap_or(0);
             totals.bytes = show(bytes).parse().unwrap_or(0);
+        } else if let (Some(helper), [b"300", request @ ..]) = (&mut helper, &words(text)[..]) {
+            helper.request(request);
         }
         line.clear();
     }
@@ -314,13 +364,16 @@ fn copy(config: &Config, sources: &[Operand], options: &[u8], log: &mut Option<L
         // Every pair of agents gets its own key.
         None => Some(Offer {
             key: sys::random_bytes()?, peer_ready: false, required: config.protocol == Some(2),
-            most_streams: config.most_streams,
+            most_streams: config.most_streams, routes: config.routes,
         }),
     };
     listener.send_arguments(options, first.2, "none:0", first.1, offer.as_ref())?;
-    let (port, advertised, ready) = listener.callback()?;
+    let Callback { port, host: advertised, protocol_2: ready, routes } = listener.callback()?;
     if let Some(offer) = &mut offer {
         offer.peer_ready = ready;
+        if !routes {
+            offer.routes = DIRECT;
+        }
         if offer.required && !ready {
             sys::terminate(listener.pid);
             return fail(1, "Protocol", format_args!("{} has an older bbcp without protocol 2.", listener.name));
@@ -344,14 +397,27 @@ fn copy(config: &Config, sources: &[Operand], options: &[u8], log: &mut Option<L
             return Err(failure);
         }
     };
+    let place = |role, operand: &Operand, ipv4| Place {
+        command: operand.host.is_some().then(|| {
+            let command = if role == Role::Source { &config.source_command } else { &config.sink_command };
+            expand(config, command, operand, ipv4)
+        }),
+    };
+    let places = [place(first.0, &first.1[0], first.2), place(second.0, &second.1[0], second.2)];
+    let other = second.1[0].host.as_ref().map_or_else(|| "-".into(), |host| show(host));
     let mut outputs = [&mut listener, &mut connector].map(|agent| agent.output.take().expect("read once"));
     let sink_first = !config.reverse;
     let sink_name = if sink_first { listener.name.clone() } else { connector.name.clone() };
     thread::scope(|scope| {
         let [one, two] = &mut outputs;
         let (from_sink, from_source) = if sink_first { (one, two) } else { (two, one) };
-        let totals = scope.spawn(|| read_totals(from_sink, &sink_name, reports));
-        scope.spawn(|| io::copy(from_source, &mut io::sink()));
+        let helper = Helper { listener: &listener.input, places, port, host: other, used: false };
+        let (for_sink, for_source) = if sink_first { (None, Some(helper)) } else { (Some(helper), None) };
+        let totals = scope.spawn(|| read_totals(from_sink, &sink_name, reports, for_sink));
+        scope.spawn(|| {
+            let mut unused = Reports { file: None, path: String::new(), kind: "" };
+            read_totals(from_source, "", &mut unused, for_source)
+        });
         let result = wait([&listener, &connector]);
         let totals = totals.join().unwrap();
         result.map(|()| totals)
@@ -408,7 +474,7 @@ mod tests {
     #[test]
     fn totals_are_read_after_noise() {
         let mut reports = Reports { file: None, path: String::new(), kind: "md5" };
-        let totals = read_totals(b"hello\n200 End: 3 4096\n".as_slice(), "host", &mut reports);
+        let totals = read_totals(b"hello\n200 End: 3 4096\n".as_slice(), "host", &mut reports, None);
         assert_eq!((totals.files, totals.bytes), (3, 4096));
     }
 }

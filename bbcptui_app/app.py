@@ -4,7 +4,7 @@ import curses
 import textwrap
 import time
 
-from . import sites
+from . import sites, watches
 from .core import LOCAL, REMOTE, TEXT_OPTIONS, TRANSFER_OPTIONS, Core, format_speed, format_time, reason, time_left
 from .help import HELP
 from .history import Record
@@ -457,7 +457,8 @@ class App(Core):
             }[self.tab] + (("←→", "Tabs", curses.KEY_RIGHT),)
         else:
             hints = (("Ins", "Mark", curses.KEY_IC), ("+", "Pattern", "+"), ("/", "Filter", "/"), ("T", "Sort", "t"),
-                     (".", "Hidden", "."), ("^R", "Refresh", "\x12"), ("B", "Bookmarks", "b"), ("O", "Options", "o"))
+                     (".", "Hidden", "."), ("^R", "Refresh", "\x12"), ("B", "Bookmarks", "b"), ("W", "Watched folders", "w"),
+                     ("O", "Options", "o"))
         ui.buttons(y, 1, hints, "heading", "dim", gap=3)
 
     # Keys
@@ -501,6 +502,19 @@ class App(Core):
             self.open_place(sites.choose_bookmark(self.ui, self.config, self.bookmark_here))
         elif key in (curses.KEY_F11, "o"):
             self.options()
+        elif key == "U":
+            if not self.site or not self.panels[REMOTE].location:
+                self.say("Connect to a server first.", "bad")
+            elif self.queue.active or self.site.login in self.queue.remote.checking:
+                self.say("Wait until nothing is being copied.", "bad")
+            elif self.ui.confirm("Update bbcp on Server", self.update_question, "Update"):
+                self.update_bbcp()
+        elif key == "w":
+            try:
+                watches.show(self.ui, self.config.preferences.servers)
+            except ERRORS as error:
+                self.fail(error)
+                self.ui.show_text("Watched folders", str(error))
         elif key == curses.KEY_F9:
             self.set_running(not self.queue.enabled)
         elif key == "S":

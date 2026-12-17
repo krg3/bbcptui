@@ -80,6 +80,18 @@ def on_right_click(widget, work):
     widget.add_controller(click)
 
 
+def on_text(widget, work):
+    """Call `work(letter)` for what is typed without Ctrl or Alt."""
+    def pressed(_controller, value, _code, state):
+        held = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.SUPER_MASK | Gdk.ModifierType.META_MASK
+        letter = chr(Gdk.keyval_to_unicode(value))
+        return not state & held and letter.isprintable() and bool(work(letter))
+
+    keys = Gtk.EventControllerKey()
+    keys.connect("key-pressed", pressed)
+    widget.add_controller(keys)
+
+
 def on_key(widget, work):
     """Call `work(key)` for each key. It returns whether it used the key."""
     keys = Gtk.EventControllerKey()
@@ -183,6 +195,8 @@ class FileList(Table):
         self.connect("activate", lambda _view, at: window.presenter.open(side, self.store.get_item(at).value))
         self.choice.connect("selection-changed", lambda *_: None if self.filling else window.presenter.entered(side))
         on_key(self, self.key)
+        self.ahead = common.TypeAhead()
+        on_text(self, self.jump)
         on_right_click(self, lambda gesture, x, y: self.open_menu(None, self, x, y))
         drop = Gtk.DropTarget(actions=Gdk.DragAction.COPY)
         drop.set_gtypes([Gdk.FileList, GObject.TYPE_STRING])
@@ -246,6 +260,19 @@ class FileList(Table):
             presenter.run("delete")
         else:
             return False
+        return True
+
+    def jump(self, letter):
+        """Go to the next name that starts with what is typed."""
+        if letter == " " and not self.ahead.typing:
+            return False
+        names, chosen = [entry.name for entry in self.values], self.choice.get_selection()
+        current = chosen.get_nth(0) if chosen.get_size() else -1
+        at = self.ahead.find(letter, names, current)
+        if at is not None:
+            self.select([at])
+            if hasattr(self, "scroll_to"):
+                self.scroll_to(at, None, Gtk.ListScrollFlags.FOCUS, None)
         return True
 
     def open_menu(self, cell, widget, x, y, gesture=None):
@@ -688,6 +715,228 @@ class SiteManager(Dialog):
             self.answer(self.main.presenter.open_place, servers[at] if at is not None else self.current)
 
 
+class Form(Dialog):
+    """Asks for the fields of a form. `save` gets the texts and may raise ValueError."""
+
+    def __init__(self, parent, title, fields, values, save, logins=()):
+        super().__init__(parent, title, 620)
+        self.fields, self.choices = {}, {}
+        grid = Gtk.Grid(row_spacing=8, column_spacing=10)
+        for row, (name, label, hint, choices) in enumerate(fields):
+            if choices:
+                field = Gtk.DropDown.new_from_strings([text for _, text in choices])
+                self.choices[name] = [value for value, _ in choices]
+                field.set_selected(self.choices[name].index(values[name]))
+            elif name == "password":
+                field = Gtk.PasswordEntry(text=values[name], placeholder_text=hint, show_peek_icon=True, activates_default=True)
+            else:
+                field = Gtk.Entry(text=values[name], placeholder_text=hint, activates_default=True)
+            field.set_hexpand(True)
+            field.set_tooltip_text(hint or None)
+            self.fields[name] = field
+            grid.attach(Gtk.Label(label=f"{label}:", xalign=0), 0, row, 1, 1)
+            grid.attach(self.with_button(field, name, logins) if name == "folder" or name == "login" and logins else field, 1, row, 1, 1)
+        self.problem = Gtk.Label(xalign=0, wrap=True)
+        self.problem.add_css_class("bbcp-problem")
+        self.body.append(grid)
+        self.body.append(self.problem)
+        self.button("Cancel")
+        self.button("OK", lambda: self.attempt(save) and self.close(), True)
+
+    def with_button(self, field, name, logins):
+        row = Gtk.Box(spacing=6)
+        row.append(field)
+        if name == "folder":
+            button = Gtk.Button(label="Browse…")
+            button.connect("clicked", lambda _: self.choose_folder(field))
+        else:
+            # A list beside the field, because GTK has none that can be typed in.
+            button = Gtk.MenuButton(label="Sites", popover=Gtk.Popover())
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            for login in logins:
+                entry = Gtk.Button(label=login, has_frame=False)
+                entry.connect("clicked", lambda _, login=login: (field.set_text(login), button.popdown()))
+                box.append(entry)
+            button.get_popover().set_child(box)
+        row.append(button)
+        return row
+
+    def choose_folder(self, field):
+        def chosen(dialog, result):
+            try:
+                path = dialog.select_folder_finish(result).get_path()
+            except GLib.Error:
+                # The dialog was closed without choosing anything.
+                return
+            field.set_text(common.short_path(path))
+
+        dialog = Gtk.FileDialog(title="Choose the folder to watch", modal=True)
+        dialog.set_initial_folder(Gio.File.new_for_path(common.key_folder(f"{field.get_text()}/")))
+        dialog.select_folder(self, None, chosen)
+
+    @property
+    def values(self):
+        return {name: self.choices[name][field.get_selected()] if name in self.choices else field.get_text()
+                for name, field in self.fields.items()}
+
+    def tell(self, text, good=False):
+        (self.problem.remove_css_class if good else self.problem.add_css_class)("bbcp-problem")
+        self.problem.set_text(text)
+
+    def attempt(self, work):
+        """Show problems here. Returns whether there were none."""
+        try:
+            work(self.values)
+            return True
+        except FieldError as error:
+            self.fields[error.field].grab_focus()
+            self.tell(str(error))
+        except common.ERRORS as error:
+            self.tell(str(error))
+        return False
+
+
+class WatchList(Table):
+    def __init__(self, control, update):
+        self.control = control
+        super().__init__([(title, width, False) for title, width in common.WATCH_COLUMNS])
+        self.choice.connect("selection-changed", lambda *_: update())
+
+    def fill_cell(self, label, watch, at):
+        text = self.control.cells(watch)[at]
+        label.set_text(text)
+        label.set_tooltip_text(text)
+
+
+class WatchedFolders(Dialog):
+    def __init__(self, window, control):
+        super().__init__(window, "Watched Folders", 960, 540)
+        self.main, self.control, self.error, self.busy = window, control, "", False
+        self.summary = Gtk.Label(xalign=0, wrap=True, hexpand=True)
+        self.power = Gtk.Button()
+        self.power.connect("clicked", lambda _: self.switch())
+        top = Gtk.Box(spacing=8)
+        top.append(self.summary)
+        top.append(self.power)
+        self.list = WatchList(control, self.update_buttons)
+        self.list.connect("activate", lambda *_: self.edit())
+        row, self.buttons = Gtk.Box(spacing=6), {}
+        for name, work in (("Add…", self.add), ("Edit…", self.edit), ("Pause", self.pause), ("Remove", self.remove),
+                           ("Try Again", self.retry), ("Notifications…", self.notices)):
+            button = self.buttons[name] = Gtk.Button(label=name)
+            button.connect("clicked", lambda _, work=work: work())
+            if name == "Notifications…":
+                row.append(Gtk.Box(hexpand=True))
+            row.append(button)
+        self.recent = Gtk.TextView(editable=False, cursor_visible=False)
+        for part in (top, scrolled(self.list), row, Gtk.Label(label="Recent:", xalign=0), scrolled(self.recent)):
+            self.body.append(part)
+        self.button("Close")
+        self.fill()
+        self.open()
+        self.timer = GLib.timeout_add(1000, lambda: self.refresh() or True)
+        self.connect("close-request", lambda _: GLib.source_remove(self.timer) and False)
+
+    @property
+    def current(self):
+        return next(iter(self.list.chosen()), None)
+
+    def fill(self, select=None):
+        watches = self.control.watches
+        self.list.store.splice(0, self.list.store.get_n_items(), [Item(watch) for watch in watches])
+        if watches:
+            self.list.select([next((at for at, watch in enumerate(watches) if watch is select), 0)])
+        self.refresh()
+
+    def refresh(self):
+        control = self.control
+        control.refresh()
+        for at in range(self.list.store.get_n_items()):
+            self.list.store.get_item(at).emit("updated")
+        self.summary.set_text(self.error or control.summary)
+        (self.summary.add_css_class if self.error or control.bad else self.summary.remove_css_class)("bbcp-problem")
+        self.power.set_label("One moment…" if self.busy else "Turn Off" if control.running else "Turn On")
+        self.power.set_sensitive(not self.busy)
+        recent, buffer = "\n".join(control.recent()), self.recent.get_buffer()
+        if recent != buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False):
+            buffer.set_text(recent)
+        self.update_buttons()
+
+    def update_buttons(self):
+        if "Pause" not in getattr(self, "buttons", {}):
+            return
+        watch = self.current
+        for name in ("Edit…", "Pause", "Remove"):
+            self.buttons[name].set_sensitive(watch is not None)
+        self.buttons["Pause"].set_label("Resume" if watch and watch.paused else "Pause")
+        self.buttons["Try Again"].set_sensitive(self.control.running)
+
+    def attempt(self, work):
+        self.error = ""
+        try:
+            return work()
+        except common.ERRORS as error:
+            self.error = str(error)
+        finally:
+            self.refresh()
+
+    def switch(self):
+        control, self.busy, self.error = self.control, True, ""
+
+        def done(error=None):
+            self.busy, self.error = False, str(error) if error else ""
+            self.refresh()
+
+        self.main.presenter.tasks.start(control.stop if control.running else control.start, lambda _: done(), done)
+        self.refresh()
+
+    def open_form(self, watch):
+        Form(self, "Watched Folder", common.WATCH_FIELDS, self.control.form(watch),
+             lambda values: self.fill(self.control.save(watch, values)), self.control.logins).open()
+
+    def add(self):
+        self.open_form(None)
+
+    def edit(self):
+        if self.current:
+            self.open_form(self.current)
+
+    def pause(self):
+        watch = self.current
+        self.fill(self.attempt(lambda: self.control.toggle(watch)))
+
+    def remove(self):
+        watch, dialog = self.current, Dialog(self, "Remove")
+
+        def work():
+            self.attempt(lambda: self.control.remove(watch))
+            self.fill()
+
+        dialog.body.append(Gtk.Label(label=f"Stop watching “{watch.name}”? This deletes no files.", xalign=0, wrap=True))
+        dialog.button("Remove", lambda: dialog.answer(work))
+        dialog.set_focus(dialog.button("Cancel"))
+        dialog.open()
+
+    def retry(self):
+        self.attempt(self.control.retry)
+
+    def notices(self):
+        form = Form(self, "Notifications", common.NOTICE_FIELDS, self.control.notices(), self.control.save_notices)
+
+        def finished(error=None):
+            test.set_sensitive(True)
+            form.tell(str(error) if error else "The test was sent.", not error)
+
+        def send(values):
+            work = self.control.test_notices(values)
+            test.set_sensitive(False)
+            form.tell("Sending…", True)
+            self.main.presenter.tasks.start(work, lambda _: finished(), finished)
+
+        test = form.button("Send Test", lambda: form.attempt(send))
+        form.open()
+
+
 class Pane(Gtk.Box):
     """One side: the path, the tree, the list, and a summary."""
 
@@ -1022,6 +1271,9 @@ class MainWindow(Gtk.ApplicationWindow):
         dialog.button("OK", save, True)
         dialog.open()
         return dialog
+
+    def open_watch(self, control):
+        return WatchedFolders(self, control)
 
     def later(self, work):
         GLib.idle_add(lambda: work() and None)

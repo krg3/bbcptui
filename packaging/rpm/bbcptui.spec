@@ -21,15 +21,18 @@ Requires:       findutils
 # Either of these adds the graphical version.
 Suggests:       (python3-gobject and gtk4)
 Suggests:       python3-pyside6
+Suggests:       apprise
 
 %if 0%{?rhel} == 9
 %global python_bin /usr/bin/python3.12
 BuildRequires:  python3.12
 Requires:       python3.12
+# There is no package of watchdog for this Python. bbcptui-watch says how to get it.
 %else
 %global python_bin /usr/bin/python3
 BuildRequires:  python3 >= 3.10
 Requires:       python3 >= 3.10
+Requires:       python3-watchdog
 %endif
 %global __brp_python_bytecompile %{nil}
 
@@ -40,7 +43,7 @@ The package includes a private copy of the bbcp transfer engine.
 
 %prep
 %autosetup
-sed -i '1c#!%{python_bin}' bbcptui bbcptui-gui
+sed -i '1c#!%{python_bin}' bbcptui bbcptui-gui bbcptui-watch
 
 %build
 %make_build LNXLIBS64="-lpthread -lrt -lz -lcrypto"
@@ -60,11 +63,13 @@ test "$("%{buildroot}%{_prefix}/lib/%{name}/bbcp" -#)" = 17.12.00.00.0
 %license vendor/bbcp/LICENSE vendor/bbcp/src/COPYING.LESSER vendor/bbcp/src/NetLogger.h debian/copyright
 %{_bindir}/bbcptui
 %{_bindir}/bbcptui-gui
+%{_bindir}/bbcptui-watch
 %{_datadir}/applications/bbcptui.desktop
 %{_datadir}/icons/hicolor/scalable/apps/bbcptui.svg
 %dir %{_prefix}/lib/%{name}
 %{_prefix}/lib/%{name}/bbcptui
 %{_prefix}/lib/%{name}/bbcptui-gui
+%{_prefix}/lib/%{name}/bbcptui-watch
 %{_prefix}/lib/%{name}/bbcp
 %{_prefix}/lib/%{name}/bbcptui_app/
 %dir %{_docdir}/%{name}

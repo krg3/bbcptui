@@ -34,6 +34,8 @@ T             Change the order: name, size, date. You can also click a heading, 
 B or Ctrl+B   Bookmarks, which are pairs of folders
 Ctrl+R        Read both folders again
 Ctrl+D        Disconnect
+Shift+U       Update bbcp on the server to the one that comes with this program
+W             Watched folders, whose new files go to a server by themselves
 
 TRANSFERS
 
@@ -59,7 +61,17 @@ Connections use ssh, with your own keys, configuration, and known hosts. A site 
 
 Servers need GNU find for browsing. If a Linux server has no bbcp, the app uploads one as ~/.bbcp. It never replaces one that is there. Run "make remote-bbcp" once to build the programs it uploads.
 
-File contents travel directly between the two bbcp programs. They are encrypted if both have version 2 of the protocol. The log warns about copies that are not.
+File contents travel directly between the two bbcp programs. They are encrypted if both have version 2 of the protocol. If a firewall blocks them, both sides connect to each other at the same moment, and if that fails as well, the data goes through ssh. Both sides need a recent bbcp for that. The log warns about copies that are not.
+
+WATCHED FOLDERS
+
+Press W to choose folders whose new files are copied or moved to a server. A program of its own does this in the background, also while this one is closed, and starts when you log in. Press S there to turn it on or off.
+
+A file is sent when it has not changed for some seconds. With Move, it is deleted here only after the contents on both sides were compared. A file that the server already has with other contents stays where it is, and you see it as a problem.
+
+Nobody can answer questions in the background. Connect to a server here once, so that ssh knows it, and use a key without a passphrase or one that an agent has unlocked. Press N for reports by email or through other services.
+
+The command bbcptui-watch does all of this too.
 
 OPTIONS
 

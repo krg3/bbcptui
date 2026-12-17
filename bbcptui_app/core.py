@@ -75,8 +75,12 @@ def reason(record):
     lines = [line.strip() for line in record.output.splitlines()[1:]
              if line.strip() and not line.startswith(("Directory progress", "Stream progress", "File "))
              and " done; " not in line]
-    errors = [line for line in lines if not re.match(r"bbcp: (Copying|Indexing|Creating|Warning)", line)]
-    return (errors or lines or [record.state])[0].removeprefix("bbcp: ")
+    errors = [line for line in lines if not re.match(r"bbcp: (Copying|Indexing|Creating|Connected|Warning|.*Will try to complete)", line)]
+    text = (errors or lines or [record.state])[0].removeprefix("bbcp: ")
+    blocked = re.search(r"Accept timed out on port|unable to connect to port", text)
+    return (f"{text}. A firewall probably blocks it. The bbcp that comes with this program gets around that, if the "
+            "server has it too. Connect to the server and choose “Update bbcp on Server” there."
+            if blocked else text)
 
 
 class Core:
@@ -228,6 +232,9 @@ class Core:
         def done(status):
             remote.checking.discard(login)
             self.say(f"{login}: {status}", "good")
+            if login in remote.older:
+                self.say(f"{login} has an older bbcp ({remote.older[login]}). “Update bbcp on Server” replaces it with one that "
+                         "gets around firewalls.")
 
         def failed(error):
             remote.checking.discard(login)
@@ -239,6 +246,35 @@ class Core:
         def work():
             CONNECTIONS.open(login)
             return remote.check(login, refresh)
+
+        self.tasks.start(work, done, failed)
+
+    @property
+    def update_question(self):
+        """What to ask before bbcp on the connected server is replaced."""
+        login = self.site.login
+        version = self.queue.remote.older.get(login)
+        now = "has an older bbcp" if version else "is up to date or has no bbcp"
+        return (f"{login} {now}. Put the one that comes with this program there, as ~/.bbcp?\n\n"
+                "It encrypts copies, and gets around firewalls that block its port. "
+                "An existing ~/.bbcp stays there as ~/.bbcp.old.")
+
+    def update_bbcp(self):
+        login, remote = self.site.login, self.queue.remote
+        remote.checking.add(login)
+        self.say(f"Updating bbcp on {login}…")
+
+        def done(old):
+            remote.checking.discard(login)
+            self.say(f"Updated bbcp on {login}." + (f" The old one is {old}." if old else ""), "good")
+
+        def failed(error):
+            remote.checking.discard(login)
+            self.fail(f"Could not update bbcp on {login}: {error}")
+
+        def work():
+            CONNECTIONS.open(login)
+            return remote.update(login)
 
         self.tasks.start(work, done, failed)
 

@@ -4,13 +4,13 @@
 # Set VERSION for another version, and SIGN to the name of a signing identity.
 set -eu
 cd "$(dirname "$0")/../.."
-version=${VERSION:-2.1}
+version=${VERSION:-2.2}
 machine=$(uname -m)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 [ -x .venv/bin/python ] || make gui-env
-.venv/bin/pip install --quiet --disable-pip-version-check pyinstaller
+.venv/bin/pip install --quiet --disable-pip-version-check pyinstaller watchdog apprise certifi
 cargo build --release --manifest-path bbcp-rs/Cargo.toml
 [ -f remote-bbcp/linux-x86_64 ] && [ -f remote-bbcp/linux-aarch64 ] || make remote-bbcp
 
@@ -41,6 +41,7 @@ root=$PWD
     --osx-bundle-identifier io.github.krg3.bbcptui --icon "$work/bbcp.icns" \
     --paths "$root" --distpath "$work/out" --workpath "$work/build" --specpath "$work" \
     --exclude-module PyQt6 --exclude-module gi --exclude-module tkinter --exclude-module bbcptui_app.gui.gtk \
+    --collect-submodules watchdog.observers --collect-all apprise --collect-data certifi \
     --add-binary "$root/bbcp-rs/target/release/bbcp:bin" --add-data "$root/remote-bbcp:remote-bbcp" \
     packaging/macos/start.py
 
@@ -63,9 +64,13 @@ codesign --force --deep --sign "${SIGN:--}" "$app"
 codesign --verify --deep --strict "$app"
 
 mkdir -p dist "$work/image"
-rm -rf dist/bbcp.app
 cp -R "$app" "$work/image/"
-cp -R "$app" dist/
+if pgrep -f "^$root/dist/bbcp.app/Contents/" >/dev/null; then
+    echo "dist/bbcp.app is running, so it stays as it is. The disk image has the new one." >&2
+else
+    rm -rf dist/bbcp.app
+    cp -R "$app" dist/
+fi
 ln -s /Applications "$work/image/Applications"
 image=dist/bbcp-$version-$machine.dmg
 rm -f "$image"

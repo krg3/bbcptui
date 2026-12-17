@@ -95,21 +95,68 @@ The bottom pane has four tabs. Use the left and right arrows to change between t
 
 Files that the other side already has are not copied, and the app says so. Only the graphical version can overwrite them, after asking. After you cancel or lose a copy, check for partial files before trying again.
 
+Type the first letters of a name to jump to it in the window. The same letter again goes to the next match.
+
 ## Servers
 
 Connections use `ssh` with your own keys and configuration. Passwords are not supported, and the app never accepts a host key by itself. If SSH does not know a server, the app shows the fingerprint of its key and asks whether to trust it. If the key is different from the saved one, it warns you, because somebody could be intercepting the connection, and replaces the saved key only if you say so. It saves keys in your own `known_hosts` and keeps the previous file as `known_hosts.old`. The app logs in once per server and shares that connection, which keeps browsing quick on distant servers. Server folders open in the background, and listings are reused for five minutes. **Ctrl+R** reads them again.
 
-Servers need GNU `find` for browsing. On connection, the app looks for `~/.bbcp` and then for `bbcp` on the PATH, and checks its version. If there is neither, it uploads one as `~/.bbcp`. It never replaces a file that is there. Use `--no-remote-install` to only check.
+Servers need GNU `find` for browsing. On connection, the app looks for `~/.bbcp` and then for `bbcp` on the PATH, and checks its version. If there is neither, it uploads one as `~/.bbcp`. It never replaces a file that is there unless you ask for it. Use `--no-remote-install` to only check.
 
 The uploaded program has to match the server. Run `make remote-bbcp` once to build it for Linux on x86_64 and ARM. This needs [rustup](https://rustup.rs) and [zig](https://ziglang.org), and the results run on any distribution. Without them, the app can only upload its own bbcp, from a Linux computer to a server with the same type of processor.
 
-File contents travel over bbcp's own connections, not through ssh. They are encrypted if both sides have protocol 2 from [bbcp-rs](bbcp-rs/README.md). The server must be reachable by its SSH host name on the port that bbcp chooses, normally 5031 to 5039.
+File contents travel over bbcp's own connections, not through ssh. They are encrypted if both sides have protocol 2 from [bbcp-rs](bbcp-rs/README.md). bbcp connects to the server's SSH host name on a port from 5031 to 5039. If a firewall blocks that, it finds another way by itself:
+
+1. Both sides connect to each other at the same moment, which the firewall takes for an outgoing connection. This is as fast as an open port, and works with most firewalls and many routers.
+2. If that fails too, the data goes through up to eight SSH connections. This works wherever you can log in, but is usually slower.
+
+This adds a few seconds to the start of a copy. Both sides need a recent bbcp. The log says if a server has an older one. **Server > Update bbcp on Server** in the window, or **Shift+U** in the terminal version, puts the one that comes with the app there and keeps the old file as `~/.bbcp.old`.
 
 If bbcp reports insufficient space, check the free blocks and inodes of the destination with `df -h` and `df -i` on that host.
 
 ## Settings
 
 Settings, sites, and bookmarks are in `~/.config/bbcptui/bbcptui.conf`. Change settings with **F11**. The themes are Blue, Dracula, and Solarized.
+
+## Watched folders
+
+bbcptui can watch folders on your computer and copy or move every new file in them to a server. A separate program, `bbcptui-watch`, does this in the background. It also works while the app is closed, and starts when you log in. Manage it with **Transfer > Watched Folders** in the window, with **W** in the terminal version, or with the command:
+
+```sh
+bbcptui-watch add ~/Outbox user@host:/srv/incoming --move
+bbcptui-watch start
+bbcptui-watch status
+```
+
+`bbcptui-watch --help` lists the other commands. In the Mac app, the same commands follow `/Applications/bbcp.app/Contents/MacOS/bbcp --watcher`.
+
+- **When a file is sent.** The operating system reports changes, so the program sleeps until something happens. A file is sent when it has not changed for 10 seconds and no program of yours has it open for writing. Network drives are read every 10 seconds instead, because changes by other computers are not reported. Set a longer wait for files that other computers write slowly.
+- **What is ignored.** Hidden files, links, and names of unfinished downloads such as `*.part`. Files that were in the folder before you added it stay as they are, unless you choose otherwise.
+- **Copy or move.** Move deletes a file only after the SHA-256 sums on both sides match and if it did not change meanwhile. Subfolders are kept, and those that a move empties are deleted.
+- **On the server.** Files get their names when they are complete, so other programs never see half of one. Until then they are in `.bbcp-incoming` in the remote folder. Large files continue where they stopped after a break.
+- **Files that exist.** If the server has a file with the same name and other contents, both stay as they are and you get a report. `--overwrite` replaces it.
+- **Problems.** The program tries again after 30 seconds, and then less often, up to every 30 minutes. `bbcptui-watch retry` does it at once, and `bbcptui-watch log` shows what happened.
+
+Nobody can answer questions in the background. Connect to a server in the app once, so that SSH knows it, and use a key without a passphrase or one that an agent has unlocked. On Linux, run `loginctl enable-linger` if it should also work while you are logged out.
+
+### Reports
+
+```sh
+bbcptui-watch email --from bbcp@example.com --to you@example.com --server smtp.example.com --user you
+bbcptui-watch test
+```
+
+Mail lists each file with its size, duration, average speed, and start and end times. Files that were sent together share these. Several transfers in a row make one mail. STARTTLS on port 587 is the default, and `--security TLS` uses port 465. The certificate has to be valid, and the program never falls back to an unprotected connection. `--when Problems` leaves out successful transfers.
+
+The password is in `~/.config/bbcptui/watch.conf`, which only you can read. To keep it elsewhere, use `--password-command` with a command that prints it, such as `security find-generic-password -w -s bbcp-mail` on a Mac.
+
+Short reports can also go through ntfy, Telegram, Slack, Discord, and [many others](https://github.com/caronc/apprise/wiki) with Apprise:
+
+```sh
+bbcptui-watch services ntfy://my-topic
+```
+
+These services see the names of your files.
 
 ## Transfer options
 

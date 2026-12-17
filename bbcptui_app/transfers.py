@@ -373,6 +373,12 @@ class Transfer:
     overwrite: bool = False
     # Bytes per second, or 0. Taken from the queue when the transfer starts.
     speed_limit: int = 0
+    # Continue files that an earlier try left incomplete, with notes about them
+    # in this folder on the receiving side. bbcp's own choice is ~/.bbcp, which
+    # is where the app installs the program.
+    resume: str = ""
+    # When bbcp was done. `ended` is later if the copy is compared afterwards.
+    copied: float = 0
 
     @property
     def expected(self):
@@ -460,6 +466,8 @@ class Transfer:
             args.extend(["-E", CHECKSUM])
         if self.overwrite:
             args.append("-f")
+        if self.resume:
+            args.extend(["-a", self.resume])
         if self.speed_limit:
             args.extend(["-x", str(self.speed_limit)])
         for option, host in (("-S", self.source.host), ("-T", self.target.host)):
@@ -769,6 +777,7 @@ class TransferQueue:
                     job.files = self.directory_progress.completed
 
             if finished is not None:
+                job.copied = time.time()
                 job.state = "Done" if finished == 0 else self.stop_state or "Failed"
                 if job.state == "Failed" and not output.strip():
                     output = (

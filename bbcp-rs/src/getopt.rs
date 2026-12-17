@@ -11,7 +11,7 @@ enum Value {
 
 /// Option letters in bbcp's notation: `:` needs a value, `.` may have one.
 const OPTIONS: &[u8] = b"-a.AB:b:C:c.d:DeE:fFghi:I:kKl:L:m:nN:oOp\
-    P:q:rR.s:S:t:T:u:U:vVw:W:x:X:y:zZ:4.~@:$#+^<>";
+    P:q:rR.s:S:t:T:u:U:vVw:W:x:X:y:zZ:4.~@:$#+^<>=:";
 /// Options that only appear between bbcp processes or in a configuration file.
 const AGENT_OPTIONS: &[u8] = b"MH:Y:";
 
@@ -31,7 +31,7 @@ const LONG: &[(&str, usize, u8)] = &[
     ("recursive", 1, b'r'), ("streams", 1, b's'), ("symlinks", 7, b'@'),
     ("timelimit", 1, b't'), ("verbose", 1, b'v'), ("vverbose", 2, b'V'),
     ("version", 7, b'#'), ("unbuffered", 1, b'u'), ("windowsz", 1, b'w'),
-    ("xfrrate", 1, b'x'), ("sync", 4, b'y'), ("reverse", 3, b'z'), ("port", 4, b'Z'),
+    ("xfrrate", 1, b'x'), ("sync", 4, b'y'), ("reverse", 3, b'z'), ("port", 4, b'Z'), ("path", 4, b'='),
 ];
 
 pub struct Getopt<'a> {

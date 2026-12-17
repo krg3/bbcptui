@@ -13,13 +13,16 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bbcptui_app import gui, remote
-from bbcptui_app.gui.common import ACTIONS, FILE_MENU, MENUS, TOOLBAR, Presenter, SiteDraft, ViewState, Window
+from bbcptui_app.gui.common import TypeAhead, ACTIONS, FILE_MENU, MENUS, TOOLBAR, Presenter, SiteDraft, ViewState, Window
 from bbcptui_app.gui.icons import ICONS
 from bbcptui_app.history import History, Record
 from bbcptui_app.panel import Panel, format_size
 from bbcptui_app.core import TEXT_OPTIONS, Core
 from bbcptui_app.preferences import Bookmark, Config, FieldError, Server, parse_speed
 from bbcptui_app.transfers import DirectoryProgress, Entry, Location, Transfer, TransferQueue
+from bbcptui_app.watch import mail
+from bbcptui_app.watch.settings import BLANK_WATCH, Notices, Watch, WatchConfig
+from bbcptui_app.watch.store import ARRIVED, KNOWN, Store
 from bbcptui_app.ui import LineEdit, first_row, fit, fit_path
 
 FORM = {"name": "", "host": "", "port": "", "user": "", "remote": "", "local": "", "comment": "", "key": ""}
@@ -30,6 +33,107 @@ class Files(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
+
+
+class Watching(Files):
+    def watch(self, **changes):
+        return Watch.from_form({**BLANK_WATCH, "folder": str(self.folder), "login": "me@box", "remote": "/in", **changes})
+
+    def test_settings_survive_saving(self):
+        path = self.folder / "watch.conf"
+        watch = self.watch(name="100% [mine]", move="yes", speed_limit="1.5M", ignore="*.bak, a b", wait="30")
+        notices = Notices(True, "a@b.example", ("c@d.example", "e@f.example"), "smtp.example", 0, "TLS", "me", ' p"a%ss# ',
+                          services=("ntfy://x", "json://y/%20"))
+        WatchConfig(path).update([watch], notices)
+        again = WatchConfig(path)
+        self.assertEqual((again.watches, again.notices), ((watch,), notices))
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual((again.notices.actual_port, watch.speed_limit, watch.name), (465, 3 << 19, "100% [mine]"))
+
+    def test_wrong_settings(self):
+        for field, changes in (("folder", {"folder": "~"}), ("folder", {"folder": "x"}), ("login", {"login": "a b"}),
+                               ("login", {"login": "-oProxyCommand=x"}), ("remote", {"remote": "in"}), ("wait", {"wait": "0"}),
+                               ("remote", {"remote": "~$(id)/x"}), ("speed_limit", {"speed_limit": "fast"})):
+            with self.assertRaises(FieldError) as caught:
+                self.watch(**changes)
+            self.assertEqual(caught.exception.field, field)
+        # A login must not go over an open connection.
+        for field, changes in (("security", {"security": "None", "user": "me"}), ("to", {"to": ("x\ny@z",)}), ("to", {"to": ("x",)}),
+                               ("server", {"enabled": True, "sender": "a@b.example", "to": ("a@b.example",)}),
+                               ("user", {"password": "x"})):
+            with self.assertRaises(FieldError) as caught:
+                Notices(**changes)
+            self.assertEqual(caught.exception.field, field)
+
+    def test_folders_that_take_files_from_each_other(self):
+        inner = self.folder / "inner"
+        inner.mkdir()
+        config = WatchConfig(self.folder / "watch.conf")
+        copies = [self.watch(name="a"), self.watch(name="b", remote="/other"), self.watch(name="c", folder=str(inner))]
+        config.update(copies)
+        with self.assertRaisesRegex(FieldError, "overlaps"):
+            config.update([copies[0], self.watch(name="c", folder=str(inner), move="yes")])
+
+    def test_ignored_names(self):
+        watch = self.watch()
+        self.assertTrue(all(map(watch.ignores, (".DS_Store", "film.mkv.PART", "x.crdownload"))))
+        self.assertFalse(any(map(watch.ignores, ("film.mkv", "part", "download"))))
+
+    def test_store(self):
+        store = Store(self.folder / "watch.db")
+        self.addCleanup(store.close)
+        odd = os.fsdecode(b"bad \xff name")
+        store.put("w", [(odd, (5, 10**18 + 1))], ARRIVED)
+        store.put("w", [("b", (1, 2))], KNOWN)
+        self.assertEqual(store.files("w"), {odd: (5, 10**18 + 1, ARRIVED), "b": (1, 2, KNOWN)})
+        self.assertTrue(store.problem("w", "b", "x"))
+        self.assertFalse(store.problem("w", "b", "x"))
+        store.add({"kind": "sent", "files": [[odd, 5]]}, 3)
+        (number, _, event), = store.unsent(1)
+        self.assertEqual(event["files"], [[odd, 5]])
+        store.reported(1, [number])
+        self.assertEqual((len(store.unsent(1)), len(store.unsent(2))), (0, 1))
+
+    def test_older_bbcp_on_servers(self):
+        from bbcptui_app.remote import RemoteBBCP
+        here = RemoteBBCP("bbcp")
+        here.version = "17.12.00.00.0.3"
+        for version, older in (("17.12.00.00.0", True), ("17.12.00.00.0.3", False), ("17.12.00.00.0.10", False)):
+            here.note_version("box", version)
+            self.assertEqual("box" in here.older, older)
+
+    def test_resuming_keeps_its_notes_with_the_file(self):
+        (self.folder / "a").touch()
+        job = Transfer(Location(str(self.folder / "a")), Location("/in/x y", "box"), False, resume="/in/x y")
+        command = job.command("bbcp", mock.Mock(executable=lambda host: "bbcp"))
+        self.assertEqual(command[command.index("-a") + 1], "/in/x y")
+        self.assertNotIn("-f", command)
+
+    def test_mail(self):
+        notices = Notices(True, "a@b.example", ("c@d.example",), "smtp.example")
+        event = {**mail.example()[0], "files": [["<b>&\r\nBcc: x@y.example " + os.fsdecode(b"\xff"), 1 << 30]]}
+        message = mail.message(notices, [event])
+        self.assertNotIn("Bcc", message)
+        self.assertEqual([part.get_content_type() for part in message.walk()], ["multipart/alternative", "text/plain", "text/html"])
+        self.assertIn("&lt;b&gt;&amp;", message.get_body(("html",)).get_content())
+        self.assertNotIn("<b>", message.get_body(("html",)).get_content())
+        bytes(message)
+
+    def test_typing_to_find_a_name(self):
+        names = ["..", "Alpha", "hat", "Hello", "house", "e\u0301t\u00e9"]
+        ahead, at, seen = TypeAhead(), 0, []
+        for letter in "hhhh":
+            at = ahead.find(letter, names, at)
+            seen.append(at)
+        self.assertEqual(seen, [2, 3, 4, 2])
+        ahead.typed = ""
+        at = ahead.find("h", names, 0)
+        at = ahead.find("o", names, at)
+        self.assertEqual(at, 4)
+        ahead.typed = ""
+        self.assertEqual(ahead.find("\u00e9", names, 4), 5)
+        self.assertIsNone(ahead.find("z", names, 4))
+        self.assertIsNone(TypeAhead().find("z", [], -1))
 
 
 class Settings(Files):

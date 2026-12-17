@@ -327,6 +327,8 @@ class RemoteBBCP:
         self.allow_install = allow_install
         self.ready = {}
         self.errors = {}
+        # Versions on servers that are older than the one here.
+        self.older = {}
         # Hosts being checked in the background. Their jobs wait.
         self.checking = set()
         self.version = None
@@ -358,21 +360,28 @@ class RemoteBBCP:
             version = output_text(result)
             if result.returncode or not VERSION.fullmatch(version):
                 raise OSError("Could not read the local bbcp version")
-            self.version = version[:11]
-        return self.version
+            self.version = version
+        # Upstream compares the first 11 characters when checking its peer.
+        return self.version[:11]
+
+    def note_version(self, host, version):
+        """Remember whether a server could have a better bbcp."""
+        number = lambda text: tuple(map(int, text.split(".")))
+        self.older.pop(host, None)
+        if VERSION.fullmatch(version) and number(version) < number(self.version):
+            self.older[host] = version
 
     def prepare(self, host):
         protocol = self.local_version()
-        # Upstream compares the first 11 characters when checking its peer.
         probe = f"""
 compatible() {{
     version=$("$1" '-#' </dev/null 2>/dev/null) || return 1
     case "$version" in {protocol}|{protocol}.*) return 0;; *) return 1;; esac
 }}
 if [ -f "$HOME/.bbcp" ] && [ -x "$HOME/.bbcp" ] && compatible "$HOME/.bbcp"; then
-    printf '%s\\n' home
+    printf '%s\\n' home "$version"
 elif compatible bbcp; then
-    printf '%s\\n' path
+    printf '%s\\n' path "$version"
 elif [ -e "$HOME/.bbcp" ] || [ -L "$HOME/.bbcp" ]; then
     printf '%s\\n' existing
 else
@@ -382,10 +391,9 @@ else
 fi
 """
         response = run_ssh(host, probe).splitlines()
-        if response == ["home"]:
-            return "~/.bbcp", "Using ~/.bbcp"
-        if response == ["path"]:
-            return "bbcp", "Using bbcp on remote PATH"
+        if len(response) == 2 and response[0] in ("home", "path"):
+            self.note_version(host, response[1])
+            return ("~/.bbcp", "Using ~/.bbcp") if response[0] == "home" else ("bbcp", "Using bbcp on remote PATH")
         if response == ["existing"]:
             raise OSError("Existing ~/.bbcp is incompatible or cannot run")
         if len(response) != 3 or response[0] != "missing":
@@ -405,6 +413,28 @@ fi
             return Path(self.binary)
         hint = " Run “make remote-bbcp” here to build one." if system == "Linux" else ""
         raise OSError(f"It has no bbcp, and there is no build here for {system} {machine}.{hint}")
+
+    def update(self, host):
+        """Put the bbcp from here on a server. Returns where the old one is, if there was one."""
+        protocol = self.local_version()
+        _, system, machine = ("", *run_ssh(host, "uname -s; uname -m").splitlines()[-2:])
+        build = self.build_for(system, machine)
+        # Copies that are running keep the file they started with.
+        moved = run_ssh(host, """
+cd "$HOME" || exit 1
+[ -e .bbcp ] || [ -L .bbcp ] || exit 0
+old=.bbcp.old; number=1
+while [ -e "$old" ] || [ -L "$old" ]; do old=.bbcp.old.$number; number=$((number + 1)); done
+mv -- .bbcp "$old" && printf '%s\\n' "$old"
+""")
+        try:
+            self.install(host, protocol, build)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            if moved:
+                run_ssh(host, f'cd "$HOME" && [ ! -e .bbcp ] && mv -- {shlex.quote(moved)} .bbcp')
+            raise
+        self.check(host, refresh=True)
+        return f"~/{moved}" if moved else ""
 
     def install(self, host, protocol, build):
         stage = run_ssh(

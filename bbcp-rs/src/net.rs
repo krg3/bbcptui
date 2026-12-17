@@ -48,7 +48,7 @@ impl Tuning {
         Tuning::new(&config)
     }
 
-    fn apply(&self, socket: &Socket) -> io::Result<()> {
+    pub fn apply(&self, socket: &Socket) -> io::Result<()> {
         socket.set_tcp_nodelay(true)?;
         socket.set_keepalive(true)?;
         if self.qos != 0 {
@@ -167,7 +167,7 @@ fn reverse(address: &SocketAddr) -> Option<String> {
     (result == 0 && !name.is_empty()).then(|| name.to_ascii_lowercase())
 }
 
-fn resolve(host: &str, port: u16, ipv4: bool) -> io::Result<Vec<SocketAddr>> {
+pub fn resolve(host: &str, port: u16, ipv4: bool) -> io::Result<Vec<SocketAddr>> {
     let host = host.strip_prefix('[').and_then(|host| host.strip_suffix(']')).unwrap_or(host);
     let found: Vec<SocketAddr> = (host, port).to_socket_addrs()?.filter(|address| !ipv4 || address.is_ipv4()).collect();
     if found.is_empty() {
@@ -283,8 +283,31 @@ impl Listener {
         let host = own_name(config.no_dns, config.ipv4);
         let host = if host == "localhost" { String::new() } else { format!(" Host: {host}") };
         let protocol = if config.offer.is_some() { " Proto: 2" } else { "" };
-        println!("200 Port: {}{host}{protocol}", self.port);
+        let routes = if config.offer.is_some() { crate::v2::route::ANNOUNCEMENT } else { "" };
+        // Older versions look for the protocol at the end.
+        println!("200 Port: {}{host}{routes}{protocol}", self.port);
     }
+}
+
+fn attempt(address: &SocketAddr, tuning: &Tuning) -> io::Result<TcpStream> {
+    let socket = Socket::new(Domain::for_address(*address), Type::STREAM, Some(Protocol::TCP))?;
+    tuning.apply(&socket)?;
+    socket.connect(&(*address).into())?;
+    debug!("connected to {address}");
+    Ok(socket.into())
+}
+
+/// Connect once, and leave problems to the caller.
+pub fn try_connect(config: &Config, tuning: &Tuning) -> io::Result<TcpStream> {
+    let Some((host, port)) = &config.callback else { return Err(io::ErrorKind::InvalidInput.into()) };
+    let mut problem = io::Error::from(io::ErrorKind::AddrNotAvailable);
+    for address in resolve(host, *port, config.ipv4)? {
+        match attempt(&address, tuning) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => problem = error,
+        }
+    }
+    Err(problem)
 }
 
 pub fn connect(config: &Config, tuning: &Tuning, retries: u32) -> Res<TcpStream> {
@@ -299,17 +322,8 @@ pub fn connect(config: &Config, tuning: &Tuning, retries: u32) -> Res<TcpStream>
     loop {
         let mut problem = io::Error::from(io::ErrorKind::AddrNotAvailable);
         for address in &addresses {
-            let attempt = || -> io::Result<TcpStream> {
-                let socket = Socket::new(Domain::for_address(*address), Type::STREAM, Some(Protocol::TCP))?;
-                tuning.apply(&socket)?;
-                socket.connect(&(*address).into())?;
-                Ok(socket.into())
-            };
-            match attempt() {
-                Ok(stream) => {
-                    debug!("connected to {address}");
-                    return Ok(stream);
-                }
+            match attempt(address, tuning) {
+                Ok(stream) => return Ok(stream),
                 Err(error) => problem = error,
             }
         }

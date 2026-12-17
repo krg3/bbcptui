@@ -51,6 +51,9 @@ Function: Secure and fast copy utility.
 -x rate is the maximum transfer rate allowed in bytes, K, M, or G.
 -X ver  protocol version. By default, version 2 is used if both ends have it.
         2 fails instead of copying without encryption. 1 is for comparison.
+--path how the two sides connect: any | direct | punch | ssh. By default, the
+        source connects to the target, then both connect to each other at once,
+        which many firewalls allow, and then everything goes through ssh.
 -y what perform fsync before closing the output file when what is 'd'.
         When what is 'dd' then the file and directory are fsynced.
 -z      use reverse connection protocol (i.e., target to source).

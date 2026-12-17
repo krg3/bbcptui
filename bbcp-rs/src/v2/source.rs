@@ -232,7 +232,7 @@ pub fn run(config: &Config, channel: Channel, items: Res<Vec<Item>>) -> Res<()> 
 }
 
 fn most_links(config: &Config) -> usize {
-    config.offer.as_ref().map_or(config.most_streams, |offer| offer.most_streams)
+    super::route::most_streams(config.offer.as_ref().map_or(config.most_streams, |offer| offer.most_streams))
 }
 
 /// Let the peer read the last message before this process exits.

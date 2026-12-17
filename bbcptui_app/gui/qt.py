@@ -85,6 +85,7 @@ class FileList(QtWidgets.QTreeView):
         super().__init__()
         self.main, self.side = window, side
         self.files = Files(window.presenter, side, self)
+        self.ahead = common.TypeAhead()
         self.setModel(self.files)
         self.setRootIsDecorated(False)
         self.setUniformRowHeights(True)
@@ -159,8 +160,21 @@ class FileList(QtWidgets.QTreeView):
                 presenter.open(self.side, self.files.entries[self.currentIndex().row()])
         elif event.key() == Qt.Key.Key_Backspace and presenter.panels[self.side].location:
             presenter.visit(self.side, "..")
-        else:
+        elif not self.jump(event):
             super().keyPressEvent(event)
+
+    def jump(self, event):
+        """Go to the next name that starts with what is typed."""
+        text, Modifier = event.text(), Qt.KeyboardModifier
+        if (event.modifiers() & (Modifier.ControlModifier | Modifier.AltModifier | Modifier.MetaModifier) or not text
+                or not text.isprintable() or text == " " and not self.ahead.typing):
+            return False
+        at = self.ahead.find(text, [entry.name for entry in self.files.entries], self.currentIndex().row())
+        if at is not None:
+            index, Flag = self.files.index(at, 0), QtCore.QItemSelectionModel.SelectionFlag
+            self.selectionModel().setCurrentIndex(index, Flag.ClearAndSelect | Flag.Rows)
+            self.scrollTo(index)
+        return True
 
     def startDrag(self, actions):
         entries = [entry for entry in self.chosen() if entry.name != ".."]
@@ -648,6 +662,248 @@ class Settings(QtWidgets.QDialog):
             super().accept()
 
 
+class Form(QtWidgets.QDialog):
+    """Asks for the fields of a form. `save` gets the texts and may raise ValueError."""
+
+    def __init__(self, parent, title, fields, values, save, logins=()):
+        super().__init__(parent)
+        self.save = save
+        self.setWindowTitle(title)
+        self.setMinimumWidth(580)
+        self.form = QtWidgets.QFormLayout()
+        self.form.setFieldGrowthPolicy(self.form.FieldGrowthPolicy.ExpandingFieldsGrow)
+        self.fields, self.choices = {}, {}
+        for name, label, hint, choices in fields:
+            if choices:
+                field = QtWidgets.QComboBox()
+                field.addItems([text for _, text in choices])
+                self.choices[name] = [value for value, _ in choices]
+                field.setCurrentIndex(self.choices[name].index(values[name]))
+            elif name == "login":
+                field = QtWidgets.QComboBox(editable=True)
+                field.addItems(logins)
+                field.setCurrentText(values[name])
+                field.lineEdit().setPlaceholderText(hint)
+            else:
+                field = QtWidgets.QLineEdit(values[name])
+                field.setPlaceholderText(hint)
+                if name == "password":
+                    field.setEchoMode(field.EchoMode.Password)
+            field.setToolTip(hint)
+            self.fields[name] = field
+            self.form.addRow(f"{label}:", self.with_button(field) if name == "folder" else field)
+        self.problem = QtWidgets.QLabel()
+        self.problem.setWordWrap(True)
+        Button = QtWidgets.QDialogButtonBox.StandardButton
+        self.buttons = QtWidgets.QDialogButtonBox(Button.Ok | Button.Cancel)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.addLayout(self.form)
+        layout.addWidget(self.problem)
+        layout.addWidget(self.buttons)
+
+    def with_button(self, field):
+        row = QtWidgets.QWidget()
+        layout = QtWidgets.QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        browse = QtWidgets.QPushButton("Browse…")
+        browse.setAutoDefault(False)
+        browse.clicked.connect(lambda: self.choose_folder(field))
+        layout.addWidget(field, 1)
+        layout.addWidget(browse)
+        return row
+
+    def choose_folder(self, field):
+        path = QtWidgets.QFileDialog.getExistingDirectory(self, "Choose the folder to watch", common.key_folder(f"{field.text()}/"))
+        if path:
+            field.setText(common.short_path(path))
+
+    @property
+    def values(self):
+        return {name: self.choices[name][field.currentIndex()] if name in self.choices else
+                field.currentText() if isinstance(field, QtWidgets.QComboBox) else field.text()
+                for name, field in self.fields.items()}
+
+    def tell(self, text, good=False):
+        self.problem.setStyleSheet(f"color: {'#2f9e5b' if good else '#d64541'}")
+        self.problem.setText(text)
+
+    def attempt(self, work):
+        """Show problems here. Returns whether there were none."""
+        try:
+            work(self.values)
+            return True
+        except FieldError as error:
+            self.fields[error.field].setFocus()
+            self.tell(str(error))
+        except common.ERRORS as error:
+            self.tell(str(error))
+        return False
+
+    def accept(self):
+        if self.attempt(self.save):
+            super().accept()
+
+
+class WatchedFolders(QtWidgets.QDialog):
+    def __init__(self, window, control):
+        super().__init__(window)
+        self.main, self.control = window, control
+        self.setWindowTitle("Watched Folders")
+        self.resize(940, 520)
+        self.summary = QtWidgets.QLabel()
+        self.summary.setWordWrap(True)
+        self.power = QtWidgets.QPushButton()
+        self.power.setAutoDefault(False)
+        self.power.clicked.connect(self.switch)
+        top = QtWidgets.QHBoxLayout()
+        top.addWidget(self.summary, 1)
+        top.addWidget(self.power)
+        self.list = QtWidgets.QTreeWidget()
+        self.list.setRootIsDecorated(False)
+        self.list.setAllColumnsShowFocus(True)
+        self.list.setHeaderLabels([title for title, _ in common.WATCH_COLUMNS])
+        for at, (_, width) in enumerate(common.WATCH_COLUMNS):
+            self.list.header().resizeSection(at, width)
+        self.list.itemDoubleClicked.connect(lambda *_: self.edit())
+        self.list.currentItemChanged.connect(lambda *_: self.update_buttons())
+        row, self.buttons = QtWidgets.QHBoxLayout(), {}
+        for name, work in (("Add…", self.add), ("Edit…", self.edit), ("Pause", self.pause), ("Remove", self.remove),
+                           ("Try Again", self.retry), ("Notifications…", self.notices)):
+            button = self.buttons[name] = QtWidgets.QPushButton(name)
+            button.setAutoDefault(False)
+            button.clicked.connect(lambda _=False, work=work: work())
+            if name == "Notifications…":
+                row.addStretch(1)
+            row.addWidget(button)
+        self.recent = QtWidgets.QPlainTextEdit(readOnly=True)
+        self.recent.setLineWrapMode(self.recent.LineWrapMode.NoWrap)
+        box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Close)
+        box.rejected.connect(self.reject)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.addLayout(top)
+        layout.addWidget(self.list, 3)
+        layout.addLayout(row)
+        layout.addWidget(QtWidgets.QLabel("Recent:"))
+        layout.addWidget(self.recent, 2)
+        layout.addWidget(box)
+        self.error = ""
+        self.fill()
+        self.timer = QtCore.QTimer(self, interval=1000)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start()
+
+    @property
+    def current(self):
+        at = self.list.indexOfTopLevelItem(self.list.currentItem()) if self.list.currentItem() else -1
+        return self.control.watches[at] if 0 <= at < len(self.control.watches) else None
+
+    def fill(self, select=None):
+        self.list.clear()
+        for watch in self.control.watches:
+            item = QtWidgets.QTreeWidgetItem(self.list, list(self.control.cells(watch)))
+            item.setIcon(0, icon("watch"))
+            if watch is select or self.list.currentItem() is None:
+                self.list.setCurrentItem(item)
+        self.refresh()
+
+    def refresh(self):
+        control = self.control
+        control.refresh()
+        for at, watch in enumerate(control.watches):
+            for column, text in enumerate(control.cells(watch)):
+                if self.list.topLevelItem(at).text(column) != text:
+                    self.list.topLevelItem(at).setText(column, text)
+                    self.list.topLevelItem(at).setToolTip(column, text)
+        self.summary.setText(self.error or control.summary)
+        self.summary.setStyleSheet("color: #d64541" if self.error or control.bad else "")
+        if not self.main.presenter.tasks.running or self.power.isEnabled():
+            self.power.setText("Turn Off" if control.running else "Turn On")
+        recent = "\n".join(control.recent())
+        if recent != self.recent.toPlainText():
+            self.recent.setPlainText(recent)
+        self.update_buttons()
+
+    def update_buttons(self):
+        watch = self.current
+        for name in ("Edit…", "Pause", "Remove"):
+            self.buttons[name].setEnabled(watch is not None)
+        self.buttons["Pause"].setText("Resume" if watch and watch.paused else "Pause")
+        self.buttons["Try Again"].setEnabled(self.control.running)
+
+    def attempt(self, work):
+        self.error = ""
+        try:
+            return work()
+        except common.ERRORS as error:
+            self.error = str(error)
+        finally:
+            self.refresh()
+
+    def switch(self):
+        control = self.control
+        self.power.setEnabled(False)
+        self.power.setText("One moment…")
+        self.error = ""
+
+        def done(error=None):
+            self.error = str(error) if error else ""
+            self.power.setEnabled(True)
+            self.refresh()
+
+        self.main.presenter.tasks.start(control.stop if control.running else control.start, lambda _: done(), done)
+
+    def open_form(self, watch):
+        saved = []
+        form = Form(self, "Watched Folder", common.WATCH_FIELDS, self.control.form(watch),
+                    lambda values: saved.append(self.control.save(watch, values)), self.control.logins)
+        if form.exec():
+            self.fill(saved[-1])
+
+    def add(self):
+        self.open_form(None)
+
+    def edit(self):
+        if self.current:
+            self.open_form(self.current)
+
+    def pause(self):
+        new = self.attempt(lambda: self.control.toggle(self.current))
+        self.fill(new)
+
+    def remove(self):
+        watch = self.current
+        text = f"Stop watching “{watch.name}”? This deletes no files."
+        Button = QtWidgets.QMessageBox.StandardButton
+        if QtWidgets.QMessageBox.question(self, "Remove", text, Button.Yes | Button.Cancel, Button.Cancel) == Button.Yes:
+            self.attempt(lambda: self.control.remove(watch))
+            self.fill()
+
+    def retry(self):
+        self.attempt(self.control.retry)
+
+    def notices(self):
+        form = Form(self, "Notifications", common.NOTICE_FIELDS, self.control.notices(), self.control.save_notices)
+        test = form.buttons.addButton("Send Test", form.buttons.ButtonRole.ActionRole)
+        test.setAutoDefault(False)
+
+        def finished(error=None):
+            # The form may be closed by now.
+            if form.isVisible():
+                test.setEnabled(True)
+                form.tell(str(error) if error else "The test was sent.", not error)
+
+        def send(values):
+            work = self.control.test_notices(values)
+            test.setEnabled(False)
+            form.tell("Sending…", True)
+            self.main.presenter.tasks.start(work, lambda _: finished(), finished)
+
+        test.clicked.connect(lambda: form.attempt(send))
+        form.exec()
+
+
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self, queue, config, history, state):
         super().__init__()
@@ -877,6 +1133,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def open_settings(self):
         Settings(self).exec()
+
+    def open_watch(self, control):
+        WatchedFolders(self, control).exec()
 
     def later(self, work):
         QtCore.QTimer.singleShot(0, work)

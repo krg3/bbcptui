@@ -16,6 +16,7 @@ mod msg;
 mod net;
 mod program;
 mod recv;
+mod relay;
 mod send;
 mod session;
 mod sink;
@@ -24,7 +25,7 @@ mod sys;
 mod v2;
 mod wire;
 
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::ffi::OsStringExt;
 use std::process::exit;
 use std::thread;
@@ -43,10 +44,14 @@ fn abandon() -> ! {
 }
 
 /// Exit if the control process dies, so that no agent is left running.
-fn watch_control(mut input: impl Read + Send + 'static) {
+fn watch_control(mut input: impl BufRead + Send + 'static) {
     thread::spawn(move || {
-        let mut unused = [0; 256];
-        while !matches!(input.read(&mut unused), Ok(0) | Err(_)) {}
+        let mut line = Vec::new();
+        // The limit only matters if something else writes here.
+        while !matches!((&mut input).take(4096).read_until(b'\n', &mut line), Ok(0) | Err(_)) {
+            v2::route::told(&line);
+            line.clear();
+        }
         abandon();
     });
     let parent = sys::parent_pid();
@@ -76,6 +81,7 @@ fn main() {
             msg::set_who("SNK");
             run_agent(Role::Sink)
         }
+        Some(b"RLY") => relay::run(args.get(1).map_or(&[], Vec::as_slice)),
         _ => Config::from_command_line(&args).and_then(|config| control::run(&config)),
     };
     let _ = io::stdout().flush();

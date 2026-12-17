@@ -3,7 +3,7 @@
 use crate::checksum::Sum;
 use crate::msg::{fail, show, Res};
 
-pub const VERSION: &str = "17.12.00.00.0";
+pub const VERSION: &str = "17.12.00.00.0.3";
 pub const HEADER_SIZE: usize = 32;
 
 const HEADER_CHECKED: u8 = 0x80;

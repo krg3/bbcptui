@@ -74,6 +74,16 @@ def scrolled(child):
     return result
 
 
+def stacked(top, bottom, **options):
+    """Two parts above each other, with a line to drag between them.
+
+    A thin line also takes drags up to 12 pixels away from it. This would cover
+    the headings of a list below, whose columns could then not be resized.
+    """
+    return Gtk.Paned(orientation=Gtk.Orientation.VERTICAL, start_child=top, end_child=bottom, vexpand=True,
+                     wide_handle=True, **options)
+
+
 def on_right_click(widget, work):
     click = Gtk.GestureClick(button=3)
     click.connect("pressed", lambda gesture, _count, x, y: work(gesture, x, y))
@@ -198,6 +208,9 @@ class FileList(Table):
         self.ahead = common.TypeAhead()
         on_text(self, self.jump)
         on_right_click(self, lambda gesture, x, y: self.open_menu(None, self, x, y))
+        click = Gtk.GestureClick(button=1)
+        click.connect("pressed", self.clicked)
+        self.add_controller(click)
         drop = Gtk.DropTarget(actions=Gdk.DragAction.COPY)
         drop.set_gtypes([Gdk.FileList, GObject.TYPE_STRING])
         drop.connect("drop", self.dropped)
@@ -239,6 +252,14 @@ class FileList(Table):
         self.filling = False
         if moved and panel.entries and hasattr(self, "scroll_to"):
             self.scroll_to(panel.index, None, Gtk.ListScrollFlags.NONE, None)
+
+    def clicked(self, gesture, _count, x, y):
+        """Clear the selection on a click in the empty space below the files."""
+        held = gesture.get_current_event_state() & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK)
+        # Rows and headings are other widgets.
+        if not held and isinstance(self.pick(x, y, Gtk.PickFlags.DEFAULT), Gtk.ListView):
+            self.choice.unselect_all()
+            self.main.presenter.entered(self.side)
 
     def selected(self, *_):
         if self.filling:
@@ -964,9 +985,8 @@ class Pane(Gtk.Box):
         top.append(joined)
         self.tree, self.files = FolderTree(window, side), FileList(window, side)
         self.tree_frame = scrolled(self.tree)
-        self.splitter = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL, vexpand=True, position=140,
-                                  start_child=self.tree_frame, end_child=scrolled(self.files),
-                                  resize_start_child=False, shrink_end_child=False)
+        self.splitter = stacked(self.tree_frame, scrolled(self.files), position=140,
+                                resize_start_child=False, shrink_end_child=False)
         self.summary = margins(Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END), 2)
         for part in (top, self.splitter, self.summary):
             self.append(part)
@@ -1011,10 +1031,8 @@ class MainWindow(Gtk.ApplicationWindow):
             label = Gtk.Label(label=name)
             self.tab_names.append(label)
             self.tabs.append_page(scrolled(queue_list), label)
-        self.lower = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL, start_child=self.middle, end_child=self.tabs,
-                               vexpand=True, resize_end_child=False, shrink_start_child=False)
-        self.upper = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL, start_child=self.log_frame, end_child=self.lower,
-                               vexpand=True, resize_start_child=False, shrink_end_child=False)
+        self.lower = stacked(self.middle, self.tabs, resize_end_child=False, shrink_start_child=False)
+        self.upper = stacked(self.log_frame, self.lower, resize_start_child=False, shrink_end_child=False)
         self.queue_state = margins(Gtk.Label(xalign=1), 3)
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         for part in (self.make_menus(), self.make_toolbar(), self.quick, self.upper, self.queue_state):

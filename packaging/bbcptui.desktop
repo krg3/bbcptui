@@ -8,4 +8,4 @@ Icon=bbcptui
 Terminal=false
 Categories=Network;FileTransfer;
 Keywords=ssh;sftp;bbcp;upload;download;
-StartupWMClass=bbcptui
+StartupWMClass=io.github.krg3.bbcptui

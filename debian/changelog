@@ -1,3 +1,10 @@
+bbcptui (2.3+1) forky; urgency=medium
+
+  * Show the application icon for the GTK window on GNOME with Wayland, by
+    matching StartupWMClass to the application ID of the window.
+
+ -- Kyle Grablander <kyle.grablander@gmail.com>  Thu, 17 Dec 2026 17:21:14 +0700
+
 bbcptui (2.3) forky; urgency=medium
 
   * Build for Debian 14 (forky).

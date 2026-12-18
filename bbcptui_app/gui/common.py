@@ -8,17 +8,19 @@ methods listed in `Window`.
 import json
 import os
 import posixpath
+import subprocess
 import time
 import unicodedata
 from dataclasses import dataclass, replace
 
-from .. import debug, system
+from .. import debug, release, system
 from ..core import (
     LOCAL, REMOTE, TEXT_OPTIONS, TRANSFER_OPTIONS, Core, format_speed, format_time, reason, time_left,
 )
 from ..history import Record
 from ..panel import count, file_kind, file_type, format_date, format_size
 from ..preferences import FieldError, Server
+from ..remote import VERSION, describe
 from ..tasks import ERRORS
 from ..transfers import Location, Transfer
 from ..watch.control import COLUMNS as WATCH_COLUMNS
@@ -826,7 +828,16 @@ class Presenter(Core):
         self.window.open_file(str(folder))
 
     def do_about(self):
-        self.window.show_text("About bbcp", ABOUT)
+        try:
+            # Its version has the protocol version first, which other bbcp
+            # programs compare: 17.12.00.00.0.3-2.8 is the engine of 2.8.
+            version = self.queue.remote.local_version()
+            match = VERSION.fullmatch(version)
+            number = describe(version) if match and match[2] else f"without a release number ({version})"
+            engine = f"bbcp engine {number}, compatible with bbcp 17.12"
+        except (OSError, subprocess.SubprocessError):
+            engine = "bbcp engine of an unknown version"
+        self.window.show_text("About bbcp", f"bbcptui {release.version()}\n{engine}\n\n{ABOUT}")
 
     def do_quit(self):
         self.window.close_window()
@@ -871,6 +882,26 @@ class TypeAhead:
         start = current + 1 if again else max(0, current)
         rows = [*range(start, len(names)), *range(min(start, len(names)))]
         return next((at for at in rows if fold(names[at]).startswith(wanted)), None)
+
+
+FIND_HINT = "Find in names    Enter: next    Shift+Enter: previous    Esc: close"
+
+
+def find_name(text, names, current, step=0):
+    """Where the nearest name that contains `text` is, or None. It is `current`
+    or one after it if `step` is 0, one after it if 1, and one before it if -1.
+    The search goes around the end. Case and accents as typed do not matter."""
+    fold = lambda text: unicodedata.normalize("NFC", text).casefold()
+    wanted = fold(text)
+    if not wanted or not names:
+        return None
+    if current < 0:
+        start = len(names) - 1 if step < 0 else 0
+    else:
+        start = (current + step) % len(names)
+    direction = -1 if step < 0 else 1
+    return next((at for at in ((start + direction * offset) % len(names) for offset in range(len(names)))
+                 if wanted in fold(names[at])), None)
 
 
 def key_folder(path):

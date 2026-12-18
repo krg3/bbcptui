@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- What software centers such as GNOME Software and Discover show for bbcptui.
+     Add a <release> at the top of <releases> for each version. -->
+<component type="desktop-application">
+  <id>io.github.krg3.bbcptui</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-bbcptui AND LGPL-3.0-or-later</project_license>
+
+  <name>bbcp</name>
+  <summary>Copy files to and from servers over several connections</summary>
+  <developer id="io.github.krg3">
+    <name>Kyle Grablander</name>
+  </developer>
+
+  <description>
+    <p>
+      Browse the files on your computer and on a server side by side, and copy
+      between them with bbcp, which sends each copy over several connections at
+      once. That makes large files and folders arrive much faster than with
+      scp or SFTP, especially over long distances.
+    </p>
+    <ul>
+      <li>Logs in with SSH, using your keys and sites, and encrypts what it sends</li>
+      <li>Queues copies, shows their progress and speed, and can pause and resume them</li>
+      <li>Compares a folder with what the other side has, copies only what is missing, and asks about files of another size</li>
+      <li>Checks copies on both sides with SHA-256 if you want</li>
+      <li>Continues copies that were stopped, instead of starting over</li>
+      <li>Watches folders and sends what arrives in them to a server, also when the window is closed</li>
+      <li>Has a terminal interface too, in the style of Midnight Commander</li>
+    </ul>
+    <p>
+      Servers need nothing but SSH: the app brings its own bbcp, and puts it
+      on a server that lacks it.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">bbcptui.desktop</launchable>
+  <provides>
+    <binary>bbcptui</binary>
+    <binary>bbcptui-gui</binary>
+    <binary>bbcptui-watch</binary>
+  </provides>
+
+  <categories>
+    <category>Network</category>
+    <category>FileTransfer</category>
+  </categories>
+  <keywords>
+    <keyword>ssh</keyword>
+    <keyword>sftp</keyword>
+    <keyword>bbcp</keyword>
+    <keyword>upload</keyword>
+    <keyword>download</keyword>
+    <keyword>transfer</keyword>
+  </keywords>
+
+  <url type="homepage">https://github.com/krg3/bbcptui</url>
+  <url type="bugtracker">https://github.com/krg3/bbcptui/issues</url>
+  <url type="vcs-browser">https://github.com/krg3/bbcptui</url>
+
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+
+  <content_rating type="oars-1.1"/>
+
+  <releases>
+    <release version="2.9" date="2026-12-18">
+      <description>
+        <ul>
+          <li>Windows: large folders on servers list completely</li>
+          <li>Find as you type in the file lists: press / or Ctrl+F</li>
+          <li>Help, About shows the version of the app and of its bbcp engine</li>
+        </ul>
+      </description>
+    </release>
+    <release version="2.8" date="2026-12-18">
+      <description>
+        <ul>
+          <li>A version for Windows 10 and later, with an installer and a maker for SSH keys</li>
+          <li>Copies compare with the destination first, and list files of another size, to overwrite all, keep all, or choose one by one</li>
+          <li>A long pause, or a connection lost during one, no longer fails a copy</li>
+          <li>Folders with thousands of folders in them open at once</li>
+          <li>A debug log, in Settings, for finding problems</li>
+          <li>Icons for the kinds of files</li>
+        </ul>
+      </description>
+    </release>
+    <release version="2.6" date="2026-12-18">
+      <description>
+        <ul>
+          <li>Pauses copies, and copies only what is missing when a folder is on the other side already</li>
+          <li>Keeps the bbcp on servers up to date, and checks it with SHA-256</li>
+          <li>Opens local files with their usual program</li>
+        </ul>
+      </description>
+    </release>
+  </releases>
+</component>

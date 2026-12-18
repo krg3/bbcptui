@@ -103,10 +103,13 @@ def on_text(widget, work):
     widget.add_controller(keys)
 
 
-def on_key(widget, work):
-    """Call `work(key)` for each key. It returns whether it used the key."""
+def on_key(widget, work, with_state=False, capture=False):
+    """Call `work(key)`, or `work(key, modifiers)`, for each key. It returns
+    whether it used the key. With `capture`, before the widget inside."""
     keys = Gtk.EventControllerKey()
-    keys.connect("key-pressed", lambda _controller, value, _code, _state: bool(work(value)))
+    if capture:
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+    keys.connect("key-pressed", lambda _controller, value, _code, state: bool(work(value, state) if with_state else work(value)))
     widget.add_controller(keys)
 
 
@@ -209,7 +212,11 @@ class FileList(Table):
         self.choice.connect("selection-changed", self.selected)
         on_key(self, self.key)
         self.ahead = common.TypeAhead()
+        # Opens the find bar of the pane.
+        self.find = lambda: None
         on_text(self, self.jump)
+        on_key(self, lambda value, state: value in (Gdk.KEY_f, Gdk.KEY_F) and state & Gdk.ModifierType.CONTROL_MASK
+               and (self.find() or True), with_state=True)
         on_right_click(self, lambda gesture, x, y: self.open_menu(None, self, x, y))
         click = Gtk.GestureClick(button=1)
         click.connect("pressed", self.clicked)
@@ -297,16 +304,27 @@ class FileList(Table):
 
     def jump(self, letter):
         """Go to the next name that starts with what is typed."""
+        if letter == "/":
+            self.find()
+            return True
         if letter == " " and not self.ahead.typing:
             return False
-        names, chosen = [entry.name for entry in self.values], self.choice.get_selection()
-        current = chosen.get_nth(0) if chosen.get_size() else -1
-        at = self.ahead.find(letter, names, current)
+        at = self.ahead.find(letter, [entry.name for entry in self.values], self.current)
         if at is not None:
-            self.select([at])
-            if hasattr(self, "scroll_to"):
-                self.scroll_to(at, None, Gtk.ListScrollFlags.FOCUS, None)
+            self.go_to(at)
         return True
+
+    @property
+    def current(self):
+        """The first selected row, or -1."""
+        chosen = self.choice.get_selection()
+        return chosen.get_nth(0) if chosen.get_size() else -1
+
+    def go_to(self, at, focus=True):
+        """Select only the row `at`, and show it."""
+        self.select([at])
+        if hasattr(self, "scroll_to"):
+            self.scroll_to(at, None, Gtk.ListScrollFlags.FOCUS if focus else Gtk.ListScrollFlags.NONE, None)
 
     def open_menu(self, cell, widget, x, y, gesture=None):
         if gesture:
@@ -998,8 +1016,48 @@ class Pane(Gtk.Box):
         self.splitter = stacked(self.tree_frame, scrolled(self.files), position=140,
                                 resize_start_child=False, shrink_end_child=False)
         self.summary = margins(Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END), 2)
-        for part in (top, self.splitter, self.summary):
+        # Find as you type, like / in a web browser.
+        self.find = Gtk.SearchEntry(placeholder_text=common.FIND_HINT, visible=False, margin_start=2, margin_end=2)
+        if hasattr(self.find, "set_search_delay"):
+            self.find.set_search_delay(0)
+        self.find.connect("search-changed", lambda _entry: self.search(0))
+        self.find.connect("stop-search", lambda _entry: self.close_find())
+        on_key(self.find, self.find_key, with_state=True, capture=True)
+        self.files.find = self.open_find
+        for part in (top, self.splitter, self.find, self.summary):
             self.append(part)
+
+    def open_find(self):
+        self.find.set_visible(True)
+        self.find.grab_focus()
+        self.find.select_region(0, -1)
+
+    def close_find(self):
+        self.find.set_visible(False)
+        self.files.grab_focus()
+
+    def find_key(self, value, state):
+        shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
+        if value == Gdk.KEY_Escape:
+            self.close_find()
+        elif value in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_F3):
+            self.search(-1 if shift else 1)
+        elif value in (Gdk.KEY_Down, Gdk.KEY_Up):
+            self.search(1 if value == Gdk.KEY_Down else -1)
+        else:
+            return False
+        return True
+
+    def search(self, step):
+        """Go to the nearest name with what is in the find bar."""
+        text = self.find.get_text()
+        names = [entry.name for entry in self.files.values]
+        at = common.find_name(text, names, self.files.current, step)
+        # Red when nothing has it.
+        (self.find.add_css_class if text and at is None else self.find.remove_css_class)("error")
+        if at is not None:
+            # The focus stays in the find bar.
+            self.files.go_to(at, focus=False)
 
     def show_location(self):
         location = self.main.presenter.panels[self.side].location

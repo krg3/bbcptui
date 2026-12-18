@@ -15,7 +15,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bbcptui_app import gui, remote
-from bbcptui_app.gui.common import TypeAhead, ACTIONS, FILE_MENU, MENUS, TOOLBAR, Presenter, SiteDraft, ViewState, Window
+from bbcptui_app.gui.common import TypeAhead, find_name, ACTIONS, FILE_MENU, MENUS, TOOLBAR, Presenter, SiteDraft, ViewState, Window
 from bbcptui_app.gui.icons import ICONS
 from bbcptui_app.history import History, Record
 from bbcptui_app.panel import Panel, format_size
@@ -180,6 +180,22 @@ class Watching(Files):
         self.assertEqual(ahead.find("\u00e9", names, 4), 5)
         self.assertIsNone(ahead.find("z", names, 4))
         self.assertIsNone(TypeAhead().find("z", [], -1))
+
+    def test_finding_as_you_type(self):
+        names = ["..", "Breaking Bad", "the wire", "The Office", "Bad Monkey", "Caf\u00e9"]
+        self.assertEqual(find_name("bad", names, -1), 1)
+        # Typing more stays on the name while it still has the text.
+        self.assertEqual(find_name("bad", names, 1), 1)
+        self.assertEqual(find_name("bad m", names, 1), 4)
+        for step, wanted in ((1, 4), (-1, 4)):
+            self.assertEqual(find_name("bad", names, 1, step), wanted)
+        # Around the end, both ways.
+        self.assertEqual(find_name("bad", names, 4, 1), 1)
+        self.assertEqual(find_name("the", names, 2, -1), 3)
+        self.assertEqual(find_name("THE", names, -1, -1), 3)
+        self.assertEqual(find_name("cafe\u0301", names, 0), 5)
+        for text, where in (("zebra", names), ("", names), ("a", [])):
+            self.assertIsNone(find_name(text, where, 0))
 
 
 class Settings(Files):

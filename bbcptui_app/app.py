@@ -4,7 +4,7 @@ import curses
 import textwrap
 import time
 
-from . import sites, watches
+from . import release, sites, watches
 from .core import LOCAL, REMOTE, TEXT_OPTIONS, TRANSFER_OPTIONS, Core, format_speed, format_time, reason, time_left
 from .help import HELP
 from .history import Record
@@ -535,7 +535,7 @@ class App(Core):
         if key in (curses.KEY_F10, "q"):
             return self.quit()
         if key in (curses.KEY_F1, "?"):
-            self.ui.show_text("Help", HELP)
+            self.ui.show_text("Help", f"bbcptui {release.version()}\n\n{HELP}")
         elif key in (curses.KEY_F2, curses.KEY_F12, "s"):
             self.open_place(sites.SiteManager(self.ui, self.config, self.bookmark_here).run())
         elif key in ("b", "\x02"):

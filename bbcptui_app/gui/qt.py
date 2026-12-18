@@ -92,6 +92,8 @@ class FileList(QtWidgets.QTreeView):
         self.main, self.side = window, side
         self.files = Files(window.presenter, side, self)
         self.ahead = common.TypeAhead()
+        # Opens the find bar of the pane.
+        self.find = lambda: None
         self.setModel(self.files)
         self.setRootIsDecorated(False)
         self.setUniformRowHeights(True)
@@ -165,7 +167,10 @@ class FileList(QtWidgets.QTreeView):
 
     def keyPressEvent(self, event):
         presenter = self.main.presenter
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.currentIndex().isValid():
+        control = event.modifiers() & Qt.KeyboardModifier.ControlModifier
+        if event.text() == "/" and not control or control and event.key() == Qt.Key.Key_F:
+            self.find()
+        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.currentIndex().isValid():
             entries = self.chosen()
             if len(entries) > 1:
                 presenter.side = self.side
@@ -185,10 +190,14 @@ class FileList(QtWidgets.QTreeView):
             return False
         at = self.ahead.find(text, [entry.name for entry in self.files.entries], self.currentIndex().row())
         if at is not None:
-            index, Flag = self.files.index(at, 0), QtCore.QItemSelectionModel.SelectionFlag
-            self.selectionModel().setCurrentIndex(index, Flag.ClearAndSelect | Flag.Rows)
-            self.scrollTo(index)
+            self.go_to(at)
         return True
+
+    def go_to(self, at):
+        """Select only the row `at`, and show it."""
+        index, Flag = self.files.index(at, 0), QtCore.QItemSelectionModel.SelectionFlag
+        self.selectionModel().setCurrentIndex(index, Flag.ClearAndSelect | Flag.Rows)
+        self.scrollTo(index)
 
     def startDrag(self, actions):
         entries = [entry for entry in self.chosen() if entry.name != ".."]
@@ -429,6 +438,14 @@ class Pane(QtWidgets.QWidget):
         self.path.activated.connect(lambda *_: self.typed())
         self.tree = FolderTree(window, side)
         self.files = FileList(window, side)
+        # Find as you type, like / in a web browser.
+        self.find = QtWidgets.QLineEdit()
+        self.find.setPlaceholderText(common.FIND_HINT)
+        self.find.setClearButtonEnabled(True)
+        self.find.hide()
+        self.find.textChanged.connect(lambda: self.search(0))
+        self.find.installEventFilter(self)
+        self.files.find = self.open_find
         self.summary = QtWidgets.QLabel()
         self.summary.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
         self.splitter = QtWidgets.QSplitter(Qt.Orientation.Vertical)
@@ -445,7 +462,41 @@ class Pane(QtWidgets.QWidget):
         layout.setSpacing(3)
         layout.addLayout(top)
         layout.addWidget(self.splitter, 1)
+        layout.addWidget(self.find)
         layout.addWidget(self.summary)
+
+    def open_find(self):
+        self.find.show()
+        self.find.setFocus()
+        self.find.selectAll()
+
+    def close_find(self):
+        self.find.hide()
+        self.files.setFocus()
+
+    def eventFilter(self, watched, event):
+        if watched is self.find and event.type() == QtCore.QEvent.Type.KeyPress:
+            key, shift = event.key(), bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            if key == Qt.Key.Key_Escape:
+                self.close_find()
+            elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_F3):
+                self.search(-1 if shift else 1)
+            elif key in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+                self.search(1 if key == Qt.Key.Key_Down else -1)
+            else:
+                return False
+            return True
+        return super().eventFilter(watched, event)
+
+    def search(self, step):
+        """Go to the nearest name with what is in the find bar."""
+        text = self.find.text()
+        names = [entry.name for entry in self.files.files.entries]
+        at = common.find_name(text, names, self.files.currentIndex().row(), step)
+        # Red when nothing has it.
+        self.find.setStyleSheet("QLineEdit { background: rgba(214, 69, 65, 0.35); }" if text and at is None else "")
+        if at is not None:
+            self.files.go_to(at)
 
     def typed(self):
         self.main.presenter.type_path(self.side, self.path.currentText())

@@ -96,7 +96,7 @@ The bottom pane has four tabs. Use the left and right arrows to change between t
 
 Files that the other side already has are not copied, and the app says so. Only the graphical version can overwrite them, after asking. After you cancel or lose a copy, check for partial files before trying again.
 
-Type the first letters of a name to jump to it in the window. The same letter again goes to the next match.
+Type the first letters of a name to jump to it in the window. The same letter again goes to the next match. To find a name by any part of it, press / or Ctrl+F and type: the list jumps to the first match as you type. Enter or F3 goes to the next one, Shift+Enter to the one before, and Esc closes the find bar. It turns red when no name matches.
 
 ## Servers
 

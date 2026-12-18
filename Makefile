@@ -15,7 +15,7 @@ bbcp:
 
 install: bbcp
 	install -d "$(DESTDIR)$(APPDIR)/bbcptui_app/gui" "$(DESTDIR)$(APPDIR)/bbcptui_app/watch" \
-		"$(DESTDIR)$(PREFIX)/share/applications" \
+		"$(DESTDIR)$(PREFIX)/share/applications" "$(DESTDIR)$(PREFIX)/share/metainfo" \
 		"$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps" "$(DESTDIR)$(PREFIX)/bin" "$(DESTDIR)$(DOCDIR)"
 	install -m755 bbcptui bbcptui-gui bbcptui-watch "$(DESTDIR)$(APPDIR)/"
 	$(if $(RUST_BBCP),ln -sfn "$(RUST_BBCP)" "$(DESTDIR)$(APPDIR)/bbcp",\
@@ -29,9 +29,14 @@ install: bbcp
 		echo "warning: no remote-bbcp folder, so servers with an older glibc will not work" >&2; \
 	fi
 	install -m644 bbcptui_app/*.py "$(DESTDIR)$(APPDIR)/bbcptui_app/"
+	# For Help > About: from git in a checkout, else from the VERSION of a source package.
+	{ packaging/version.sh 2>/dev/null || cat VERSION; } > "$(DESTDIR)$(APPDIR)/VERSION"
+	chmod 644 "$(DESTDIR)$(APPDIR)/VERSION"
 	install -m644 bbcptui_app/gui/*.py "$(DESTDIR)$(APPDIR)/bbcptui_app/gui/"
 	install -m644 bbcptui_app/watch/*.py "$(DESTDIR)$(APPDIR)/bbcptui_app/watch/"
 	install -m644 packaging/bbcptui.desktop "$(DESTDIR)$(PREFIX)/share/applications/bbcptui.desktop"
+	# What software centers such as GNOME Software show about the app.
+	install -m644 packaging/io.github.krg3.bbcptui.metainfo.xml "$(DESTDIR)$(PREFIX)/share/metainfo/"
 	python3 bbcptui_app/gui/icons.py app > "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/bbcptui.svg"
 	install -m644 README.md "$(DESTDIR)$(DOCDIR)/README.md"
 	install -m644 bbcp-rs/COPYING.LESSER "$(DESTDIR)$(DOCDIR)/bbcp-COPYING.LESSER"
@@ -71,7 +76,7 @@ clean:
 
 # What the packages are made of. They contain the static builds, so that they
 # need no libraries, and the source of these.
-PACKAGED = Makefile README.md bbcptui bbcptui-gui bbcptui-watch bbcptui_app packaging/bbcptui.desktop \
+PACKAGED = Makefile README.md bbcptui bbcptui-gui bbcptui-watch bbcptui_app packaging/bbcptui.desktop packaging/io.github.krg3.bbcptui.metainfo.xml \
 	remote-bbcp bbcp-rs debian/copyright
 
 # The version of this checkout, from the names of its commits: see

@@ -2,7 +2,7 @@ Name:           bbcptui
 # make rpm-source fills in the version, in dist/bbcptui.spec.
 Version:        @VERSION@
 Release:        1%{?dist}
-Summary:        Dual-pane terminal file browser and transfer queue for bbcp
+Summary:        Copy files to and from servers fast, over several connections
 License:        LicenseRef-bbcptui AND LGPL-3.0-or-later
 URL:            https://github.com/krg3/bbcptui
 Source0:        %{name}-%{version}.tar.gz
@@ -38,9 +38,18 @@ Requires:       python3-watchdog
 %global __strip /bin/true
 
 %description
-Browse local and SSH directories, queue file and directory transfers, and
-track live output in a Midnight Commander-inspired terminal interface.
-The package includes a private copy of the bbcp transfer engine.
+Browse the files on your computer and on a server side by side, and copy
+between them with bbcp, which sends each copy over several connections at
+once. Large files and folders arrive much faster than with scp or SFTP.
+Logins and encryption go through SSH.
+
+Copies are queued, can be paused, and continue where they stopped. Folders
+are compared with the other side first, so that only what is missing is
+copied. Copies can be checked with SHA-256 on both sides. A watcher sends
+what arrives in folders to a server, also when the window is closed.
+
+There is a graphical interface, with GTK or Qt, and one for the terminal.
+The package includes its own bbcp, and puts it on servers that lack it.
 
 %prep
 %autosetup
@@ -65,12 +74,14 @@ test "$("%{buildroot}%{_prefix}/lib/%{name}/bbcp" -#)" = 17.12.00.00.0.3-%{versi
 %{_bindir}/bbcptui-gui
 %{_bindir}/bbcptui-watch
 %{_datadir}/applications/bbcptui.desktop
+%{_metainfodir}/io.github.krg3.bbcptui.metainfo.xml
 %{_datadir}/icons/hicolor/scalable/apps/bbcptui.svg
 %dir %{_prefix}/lib/%{name}
 %{_prefix}/lib/%{name}/bbcptui
 %{_prefix}/lib/%{name}/bbcptui-gui
 %{_prefix}/lib/%{name}/bbcptui-watch
 %{_prefix}/lib/%{name}/bbcp
+%{_prefix}/lib/%{name}/VERSION
 %{_prefix}/lib/%{name}/remote-bbcp/
 %{_prefix}/lib/%{name}/bbcptui_app/
 %dir %{_docdir}/%{name}

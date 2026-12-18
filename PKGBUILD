@@ -3,7 +3,7 @@ pkgname=bbcptui
 # The version comes from the names of the commits.
 pkgver=$(packaging/version.sh 2>/dev/null || echo 0)
 pkgrel=1
-pkgdesc='Dual-pane terminal file browser and transfer queue for bbcp'
+pkgdesc='Copy files to and from servers fast, over several connections'
 arch=('x86_64')
 url='https://github.com/krg3/bbcptui'
 license=('LicenseRef-bbcptui' 'LGPL-3.0-or-later')

@@ -192,7 +192,10 @@ def collect(channel, stdin, stdout, stderr, deadline=None, stopped=None):
         while channel.recv_stderr_ready():
             stderr.write(channel.recv_stderr(1 << 16))
             busy = True
-        if channel.exit_status_ready() and not channel.recv_ready() and not channel.recv_stderr_ready():
+        # The end of the output counts, not the exit status: a server can send
+        # that before the last of a long output, which would be cut off.
+        if channel.eof_received and not channel.recv_ready() and not channel.recv_stderr_ready():
+            # It comes with the end, or the channel closes without one.
             return channel.recv_exit_status()
         if channel.closed and not busy:
             return channel.recv_exit_status() if channel.exit_status_ready() else 255

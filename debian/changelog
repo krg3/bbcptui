@@ -1,3 +1,11 @@
+bbcptui (2.6+3) forky; urgency=medium
+
+  * Show an icon for the kind of each file in the lists: text, documents,
+    PDF, spreadsheets, presentations, images, audio, video, archives, code
+    and programs.
+
+ -- Kyle Grablander <kyle.grablander@gmail.com>  Fri, 18 Dec 2026 17:30:00 +0700
+
 bbcptui (2.6+1) forky; urgency=medium
 
   * Sign the packages with the key in keys/private. The public key is in

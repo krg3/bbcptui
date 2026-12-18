@@ -77,6 +77,9 @@ test "$("%{buildroot}%{_prefix}/lib/%{name}/bbcp" -#)" = 17.12.00.00.0.3-%{versi
 %doc %{_docdir}/%{name}/README.md
 
 %changelog
+* Fri Dec 18 2026 Kyle Grablander <kyle.grablander@gmail.com> - 2.6+3-1
+- Show an icon for the kind of each file in the lists.
+
 * Fri Dec 18 2026 Kyle Grablander <kyle.grablander@gmail.com> - 2.6+1-1
 - Sign the packages. The public key is in keys/public.
 

@@ -122,14 +122,31 @@ for wheel in wheels.glob("*.whl"):
 if wanted:
     sys.exit(f"build.sh: missing packages: {wanted}")
 PYTHON
-# Parts of Qt that the window does not use: its tools, QML, and stubs.
+# Only the parts of Qt that the window uses: QtCore, QtGui, QtWidgets and
+# QtSvg, with what they load. Everything else goes, also what a later PySide6
+# adds. The window is in English, so Qt's translations go too: with them, its
+# own buttons would be in the language of the system.
 (
     cd "$stage/python/Lib/site-packages/PySide6"
-    rm -rf qml include typesystems glue scripts metatypes resources doc examples
-    rm -f ./*.exe ./*.pyi opengl32sw.dll Qt6Quick*.dll Qt6Qml*.dll Qt6Designer*.dll Qt6Pdf*.dll Qt6ShaderTools.dll \
-        QtQuick*.pyd QtQml*.pyd QtDesigner.pyd QtPdf*.pyd Qt6Labs*.dll Qt6Lottie*.dll pyside6qml.abi3.dll ./*.lib
-    find translations -name '*.qm' ! -name 'qtbase_*' -delete 2>/dev/null || true
+    rm -rf qml include typesystems glue scripts metatypes resources doc examples translations
+    keep=" Qt6Core.dll Qt6Gui.dll Qt6Widgets.dll Qt6Svg.dll QtCore.pyd QtGui.pyd QtWidgets.pyd QtSvg.pyd pyside6.abi3.dll \
+        msvcp140.dll msvcp140_1.dll msvcp140_2.dll vcruntime140.dll vcruntime140_1.dll "
+    for file in ./*.dll ./*.pyd ./*.exe ./*.lib ./*.pyi; do
+        case "$keep" in *" ${file#./} "*) ;; *) rm -f "$file";; esac
+    done
+    # Plugins: the Windows platform and style, and SVG for the icons.
+    find plugins -type f ! -path 'plugins/platforms/qwindows.dll' ! -path 'plugins/styles/*' \
+        ! -path 'plugins/imageformats/qsvg.dll' ! -path 'plugins/imageformats/qico.dll' \
+        ! -path 'plugins/iconengines/qsvgicon.dll' -delete
+    find plugins -type d -empty -delete
+    for module in QtCore QtGui QtWidgets QtSvg; do
+        test -f "$module.pyd" || { echo "build.sh: PySide6 has no $module.pyd" >&2; exit 1; }
+    done
 )
+# Messages of Apprise in other languages, and lists of the files in packages,
+# which nothing needs to run.
+rm -rf "$stage/python/Lib/site-packages/apprise/i18n"
+find "$stage/python/Lib/site-packages" -path '*.dist-info/RECORD' -delete
 find "$stage/python" -name __pycache__ -prune -exec rm -rf {} +
 # The app, with the bbcp it runs here and the ones for servers.
 (cd /src && find bbcptui_app -name '*.py') | while read -r file; do

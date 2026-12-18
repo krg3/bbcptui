@@ -1,3 +1,11 @@
+bbcptui (2.9+1) forky; urgency=medium
+
+  * Windows: a smaller installer, with only the parts of Qt that the window
+    uses, and without translations of Qt and Apprise, since the window is in
+    English.
+
+ -- Kyle Grablander <kyle.grablander@gmail.com>  Sat, 19 Dec 2026 00:33:01 +0700
+
 bbcptui (2.9) forky; urgency=medium
 
   * Windows: list large folders on servers completely. The end of a long

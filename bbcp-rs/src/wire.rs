@@ -3,7 +3,14 @@
 use crate::checksum::Sum;
 use crate::msg::{fail, show, Res};
 
-pub const VERSION: &str = "17.12.00.00.0.3";
+/// Peers compare the first 11 characters. build-static.sh adds the bbcptui
+/// release after a dash, as in 17.12.00.00.0.3-2.6, so that the app can tell
+/// which of two builds is newer.
+pub const VERSION: &str = match option_env!("BBCP_VERSION") {
+    Some(version) => version,
+    None => ENGINE,
+};
+pub const ENGINE: &str = "17.12.00.00.0.3";
 pub const HEADER_SIZE: usize = 32;
 
 const HEADER_CHECKED: u8 = 0x80;

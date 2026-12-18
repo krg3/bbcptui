@@ -2,7 +2,7 @@ Source: bbcptui
 Section: utils
 Priority: optional
 Maintainer: Kyle Grablander <kyle.grablander@gmail.com>
-Build-Depends: debhelper-compat (= 13), libssl-dev, zlib1g-dev, libnsl-dev, python3
+Build-Depends: debhelper-compat (= 13), python3
 Standards-Version: 4.7.2
 Homepage: https://github.com/krg3/bbcptui
 

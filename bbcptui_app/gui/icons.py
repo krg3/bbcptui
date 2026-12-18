@@ -63,6 +63,7 @@ ICONS = {
     "remote_tree": window(box(13.5, 7, 5.5, 10, GREEN)),
     "refresh": line("M19 12a7 7 0 1 1-2.200-5.100", BLUE, 2.4) + solid("M20.500 3v6.500H14z", BLUE),
     "process": solid("M7 4.500v15l12-7.500z", GREEN),
+    "pause": box(6, 4.5, 4.2, 15, AMBER, 1) + box(13.8, 4.5, 4.2, 15, AMBER, 1),
     "cancel": line("M6 6l12 12M18 6L6 18", RED, 3.2),
     "disconnect": SERVER + shape("circle", cx=17, cy=17, r=6, fill="#ffffff") + line("M14.500 14.500l5 5M19.500 14.500l-5 5", RED, 2.4),
     "reconnect": SERVER + shape("circle", cx=17, cy=17, r=6, fill="#ffffff") + line("M14 17l2.200 2.300 4-4.500", GREEN, 2.4),
@@ -81,6 +82,8 @@ ICONS = {
     "bookmark": solid(STAR, AMBER),
     "add_bookmark": solid(STAR, AMBER) + PLUS,
     "save_site": SERVER + PLUS,
+    "open": solid("M5 2h9l5 5v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z", "#cfd8df") + solid("M14 2l5 5h-5z", GRAY)
+            + line("M8 16l6-6M9.500 10H14v4.500", GREEN, 2.2),
     "view": shape("circle", cx=10, cy=10, r=6, fill=LIGHT, stroke=BLUE, stroke_width=2.4) + line("M14.800 14.800L20.500 20.500", BLUE, 3.2),
     "delete": BIN + line("M10 11.500v6.500M14 11.500v6.500", "#ffffff", 1.4),
     "remove": circle(12, 12, 9, RED) + line("M7.500 12h9", "#ffffff", 2.4),

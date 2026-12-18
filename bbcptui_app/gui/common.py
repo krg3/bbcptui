@@ -56,6 +56,7 @@ ACTIONS = {
     "sync": Action("Synchronized Browsing", "Ctrl+Y", "sync", toggle=True),
     "hidden": Action("Show Hidden Files", "Ctrl+H", "hidden", toggle=True),
     "process": Action("Process Queue", "Ctrl+P", "process", toggle=True),
+    "pause": Action("Pause Transfers", icon="pause", toggle=True),
     "cancel": Action("Cancel Current Transfer", "Ctrl+.", "cancel"),
     "limit": Action("Limit Speed", "Ctrl+L", "limit", toggle=True),
     "set_limit": Action("Set Speed Limit…", icon="set_limit"),
@@ -67,6 +68,7 @@ ACTIONS = {
     "update_server": Action("Update bbcp on Server…", icon="update_server"),
     "add_bookmark": Action("Add Bookmark…", "Ctrl+B", "add_bookmark"),
     "manage_bookmarks": Action("Manage Bookmarks…", icon="bookmark"),
+    "open": Action("Open", icon="open"),
     "view": Action("View", icon="view"),
     "copy_address": Action("Copy Address", icon="copy"),
     "make_folder": Action("Create Directory…", icon="make_folder"),
@@ -81,14 +83,14 @@ MENUS = (
     ("Edit", ("make_folder", "rename", "permissions", "delete", None, "copy_address", None, "settings")),
     ("View", ("refresh", None, "show_quickconnect", "show_log", "show_local_tree", "show_remote_tree", "show_queue",
               None, "filter", "compare", "sync", "hidden")),
-    ("Transfer", ("transfer", "enqueue", None, "process", "cancel", None, "limit", "set_limit", None, "watch")),
+    ("Transfer", ("transfer", "enqueue", None, "process", "pause", "cancel", None, "limit", "set_limit", None, "watch")),
     ("Server", ("disconnect", "reconnect", None, "update_server")),
     ("Bookmarks", ("add_bookmark", "manage_bookmarks")),
     ("Help", ("about",)),
 )
 TOOLBAR = ("sites", None, "show_log", "show_local_tree", "show_remote_tree", "show_queue", None,
-           "refresh", "process", "cancel", "limit", "disconnect", "reconnect", None, "filter", "compare", "sync")
-FILE_MENU = ("transfer", "enqueue", "view", None, "make_folder", "refresh", None, "delete", "rename",
+           "refresh", "process", "pause", "cancel", "limit", "disconnect", "reconnect", None, "filter", "compare", "sync")
+FILE_MENU = ("open", None, "transfer", "enqueue", "view", None, "make_folder", "refresh", None, "delete", "rename",
              "copy_address", "permissions")
 PRIORITIES = {1: "Normal", 2: "High", 3: "Higher", 4: "Highest", 5: "Now"}
 # Sort key, heading, width, and whether it is aligned to the right.
@@ -158,6 +160,7 @@ class Window:
     def open_settings(self): ...
     def open_watch(self, control): ...
     def set_clipboard(self, text): ...
+    def open_file(self, path): ...
     def close_window(self): ...
 
     def later(self, work):
@@ -283,6 +286,8 @@ class Presenter(Core):
         super().tick()
         if not self.queue.has_work:
             self.queue.enabled = False
+            # Otherwise the next copy would wait for no apparent reason.
+            self.queue.resume()
         window = self.window
         compared = self.comparing and tuple(panel.revision for panel in self.panels)
         for side, panel in enumerate(self.panels):
@@ -336,16 +341,19 @@ class Presenter(Core):
         job = self.queue.active
         waiting = sum(other.state == "Pending" for other in self.queue.jobs)
         if job:
-            parts = ["Transferring" if self.queue.enabled else "Finishing the last transfer"]
+            paused = self.queue.paused is not None
+            parts = ["Paused" if paused else "Transferring" if self.queue.enabled else "Finishing the last transfer"]
             if job.fraction is not None:
                 parts.append(f"{job.fraction:.0%}")
-            if job.speed:
+            if job.speed and not paused:
                 parts.append(f"{format_size(job.speed)}/s")
             if self.speed_limit:
                 parts.append(f"limit {format_speed(self.speed_limit)}")
             parts.append(f"Queue: {count(waiting + 1, 'transfer')}, {self.queue_size}")
             return "  ·  ".join(parts)
-        parts = [f"Speed limit {format_speed(self.speed_limit)}"] if self.speed_limit else []
+        parts = ["Paused"] if self.queue.paused is not None else []
+        if self.speed_limit:
+            parts.append(f"Speed limit {format_speed(self.speed_limit)}")
         parts.append(f"Queue: {count(waiting, 'transfer')}, {self.queue_size}" if waiting else "Queue: empty")
         return "  ·  ".join(parts)
 
@@ -410,6 +418,8 @@ class Presenter(Core):
             elapsed = format_time(max(0, (item.ended or time.time()) - item.started))
             parts = [f"{fraction:.0%}" if fraction is not None else item.state, f"{format_size(item.speed)}/s" if item.speed else "",
                      f"{elapsed} elapsed", f"{left} left" if left else ""]
+            if self.queue.paused is not None:
+                parts = [parts[0], "Paused"]
             status = "  ".join(part for part in parts if part)
         elif {item.source.host, item.directory.host} & self.queue.remote.checking:
             status = "Waiting for the server"
@@ -429,12 +439,18 @@ class Presenter(Core):
             return bool(self.selection)
         if name in ("rename", "view"):
             return len(self.selection) == 1 and (name == "rename" or self.selection[0].kind == "f")
+        if name == "open":
+            # Files here, with the application the desktop chooses for them.
+            return self.side == LOCAL and bool(self.selection) and all(
+                entry.kind == "f" or entry.kind == "l" and not entry.leads_to_directory for entry in self.selection)
         if name == "make_folder":
             return bool(panel.location)
         if name == "cancel":
             return self.queue.active is not None
         if name == "process":
             return self.queue.has_work
+        if name == "pause":
+            return self.queue.has_work or self.queue.paused is not None
         if name == "disconnect":
             return self.site is not None
         if name == "update_server":
@@ -452,6 +468,7 @@ class Presenter(Core):
         return {
             "filter": any(panel.query for panel in self.panels), "compare": self.comparing, "sync": self.syncing,
             "limit": bool(self.speed_limit), "hidden": self.panels[REMOTE].hidden and self.panels[LOCAL].hidden, "process": self.queue.enabled,
+            "pause": self.queue.paused is not None,
         }.get(name, False)
 
     def run(self, name):
@@ -592,6 +609,8 @@ class Presenter(Core):
             self.say("Connect to a server first.", "bad")
             return
 
+        source, target = self.panels[side].location, self.panels[1 - side].location
+
         def add(overwrite):
             if self.copy(side, entries, overwrite) and start:
                 self.queue.enabled = True
@@ -599,6 +618,16 @@ class Presenter(Core):
         existing = self.existing(side, entries)
         if not existing:
             add(False)
+            return
+        folders = self.both_folders(side, existing)
+        if folders:
+            def compared(differences):
+                if (self.panels[side].location, self.panels[1 - side].location) != (source, target):
+                    self.say("Nothing was copied, because another folder was opened during the comparison.", "bad")
+                    return
+                self.ask_to_complete(side, entries, existing, differences, start, add)
+
+            self.compare_folders(source, target, folders, compared)
             return
         names = "\n".join(entry.name for entry in existing[:8]) + (
             f"\nand {len(existing) - 8} more" if len(existing) > 8 else "")
@@ -608,6 +637,36 @@ class Presenter(Core):
             "Overwriting replaces files. It merges folders and replaces the files that both have.",
             (("overwrite", "Overwrite"), ("skip", "Skip")),
             self.guard(lambda choice: add(choice == "overwrite")),
+        )
+
+    @staticmethod
+    def describe_differences(differences):
+        lines = [f"“{posixpath.basename(difference.target.path)}”: {difference.summary}." for difference in differences[:8]]
+        return lines + ([f"and {len(differences) - 8} more"] if len(differences) > 8 else [])
+
+    def ask_to_complete(self, side, entries, existing, differences, start, add):
+        """Ask what to do with folders that the other side has, at least in part."""
+        def answered(choice):
+            if choice != "complete":
+                add(choice == "overwrite")
+                return
+            fresh = [entry for entry in entries if entry not in existing]
+            added = self.copy(side, fresh) if fresh else 0
+            if self.complete(differences) + added and start:
+                self.queue.enabled = True
+
+        lines = self.describe_differences(differences)
+        files = len(existing) - len(differences)
+        if files:
+            lines.append(f"{count(files, 'other item')} with the same name.")
+        lacking = not all(difference.is_complete for difference in differences)
+        text = "The target folder already has:\n\n" + "\n".join(lines) + "\n\n"
+        if lacking:
+            text += "“Copy Missing” adds what is missing and replaces files that are smaller there or unfinished. "
+        self.window.choose(
+            "Target already exists", text + "“Overwrite” copies everything again.",
+            ((("complete", "Copy Missing"),) if lacking else ()) + (("overwrite", "Overwrite"), ("skip", "Skip")),
+            self.guard(answered),
         )
 
     def drop(self, side, paths):
@@ -620,13 +679,33 @@ class Presenter(Core):
         for path in paths:
             path = os.path.abspath(path)
             by_folder.setdefault(os.path.dirname(path), set()).add(os.path.basename(path))
-        here = {entry.name for entry in self.panels[side].everything}
+        here = {entry.name: entry.kind for entry in self.panels[side].everything}
+
+        def compared(differences):
+            lacking = [difference for difference in differences if not difference.is_complete]
+            if not lacking:
+                self.complete(differences)
+                return
+
+            def add():
+                self.queue.enabled = bool(self.complete(lacking)) or self.queue.enabled
+
+            self.window.confirm(
+                "Target already exists",
+                "The target folder already has:\n\n" + "\n".join(self.describe_differences(lacking))
+                + "\n\nCopy what is missing, and replace files that are smaller there or unfinished?",
+                "Copy Missing", self.guard(add))
+
         for folder, names in by_folder.items():
             location = Location(folder)
             if location == target:
                 continue
-            for entry in location.list_entries():
-                if entry.name not in names or entry.kind not in ("f", "d"):
+            entries = location.list_entries()
+            folders = [entry for entry in entries if entry.name in names and entry.kind == here.get(entry.name) == "d"]
+            if folders:
+                self.compare_folders(location, target, folders, compared)
+            for entry in entries:
+                if entry.name not in names or entry.kind not in ("f", "d") or entry in folders:
                     continue
                 if entry.name in here:
                     self.say(f"Not copied, because the other side already has it: “{entry.name}”", "bad")
@@ -637,6 +716,14 @@ class Presenter(Core):
 
     def do_process(self):
         self.set_running(not self.queue.enabled)
+
+    def do_pause(self):
+        if self.queue.paused is None:
+            self.queue.pause()
+            self.say("Transfers paused.")
+        else:
+            self.queue.resume()
+            self.say("Transfers resumed.", "good")
 
     def do_cancel(self):
         self.queue.cancel()
@@ -671,6 +758,11 @@ class Presenter(Core):
         self.say(f"Loading {entry.name}…")
         self.tasks.start(lambda: location.preview(entry.name),
                          lambda text: self.window.show_text(entry.name, text), self.fail)
+
+    def do_open(self):
+        location = self.panels[LOCAL].location
+        for entry in self.selection:
+            self.window.open_file(location.child(entry.name).path)
 
     def do_copy_address(self):
         location = self.panels[self.side].location

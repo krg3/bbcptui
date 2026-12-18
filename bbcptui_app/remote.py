@@ -14,7 +14,46 @@ from pathlib import Path
 SSH_OPTIONS = [
     "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=10",
 ]
-VERSION = re.compile(r"\d{2}\.\d{2}\.\d{2}\.\d{2}(?:\.\d+)*")
+# The protocol version, which peers compare, and for builds of bbcp-rs the
+# bbcptui release they come from: 17.12.00.00.0.3-2.6+1.
+VERSION = re.compile(r"(\d{2}\.\d{2}\.\d{2}\.\d{2}(?:\.\d+)*)(?:-(\d+(?:\.\d+)*)(?:\+(\d+))?)?")
+# The protocol version of bbcp-rs. Builds from before releases were tracked
+# have only this.
+RUST_ENGINE = "17.12.00.00.0.3"
+# Next to ~/.bbcp, the SHA-256 of the copy this app put there, so that a copy
+# that has changed since is noticed. `sha256sum -c` reads it too.
+RECORD = ".bbcp.sha256"
+# Prints the SHA-256 of a file on a server, or nothing without a tool for it.
+# It reads the file from standard input, since sha256sum marks unusual names.
+DIGEST = ("{ sha256sum || shasum -a 256 || openssl dgst -sha256 -r; } <\"$1\" 2>/dev/null "
+          "| awk 'NR == 1 { print $1 }'")
+
+
+def version_key(version):
+    """Higher is newer. None for text that is not a version."""
+    match = VERSION.fullmatch(version or "")
+    if not match:
+        return None
+    numbers = lambda text: tuple(map(int, text.split("."))) if text else ()
+    return numbers(match[1]), numbers(match[2]), int(match[3] or 0)
+
+
+def describe(version):
+    """A version as people would say it."""
+    match = VERSION.fullmatch(version or "")
+    if match and match[2]:
+        return match[2] + (f"+{match[3]}" if match[3] else "")
+    if match and match[1] == RUST_ENGINE:
+        return "an early build without a release number"
+    return version or "an unknown version"
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as file:
+        for block in iter(lambda: file.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
 ARCHITECTURES = {"amd64": "x86_64", "arm64": "aarch64"}
 # Static builds that run on any Linux server, from `make remote-bbcp`.
 REMOTE_BUILDS = Path(__file__).resolve().parent.parent / "remote-bbcp"
@@ -353,6 +392,7 @@ class RemoteBBCP:
         return status
 
     def local_version(self):
+        """The version of bbcp here, in full."""
         if self.version is None:
             result = subprocess.run(
                 [self.binary, "-#"], stdin=subprocess.DEVNULL, capture_output=True, timeout=5,
@@ -361,48 +401,109 @@ class RemoteBBCP:
             if result.returncode or not VERSION.fullmatch(version):
                 raise OSError("Could not read the local bbcp version")
             self.version = version
+        return self.version
+
+    def protocol(self):
         # Upstream compares the first 11 characters when checking its peer.
-        return self.version[:11]
+        return self.local_version()[:11]
 
     def note_version(self, host, version):
         """Remember whether a server could have a better bbcp."""
-        number = lambda text: tuple(map(int, text.split(".")))
         self.older.pop(host, None)
-        if VERSION.fullmatch(version) and number(version) < number(self.version):
+        theirs, ours = version_key(version), version_key(self.local_version())
+        if theirs and ours and theirs < ours:
             self.older[host] = version
 
-    def prepare(self, host):
-        protocol = self.local_version()
-        probe = f"""
+    def survey(self, host):
+        """What a server has: its ~/.bbcp, a bbcp on its PATH, and the system."""
+        protocol = self.protocol()
+        lines = run_ssh(host, f"""
 compatible() {{
     version=$("$1" '-#' </dev/null 2>/dev/null) || return 1
-    case "$version" in {protocol}|{protocol}.*) return 0;; *) return 1;; esac
+    case "$version" in {protocol}|{protocol}.*|{protocol}-*) return 0;; *) return 1;; esac
 }}
-if [ -f "$HOME/.bbcp" ] && [ -x "$HOME/.bbcp" ] && compatible "$HOME/.bbcp"; then
-    printf '%s\\n' home "$version"
-elif compatible bbcp; then
-    printf '%s\\n' path "$version"
-elif [ -e "$HOME/.bbcp" ] || [ -L "$HOME/.bbcp" ]; then
-    printf '%s\\n' existing
-else
-    printf '%s\\n' missing
-    uname -s
-    uname -m
+digest() {{
+    {DIGEST}
+}}
+if [ -e "$HOME/.bbcp" ] || [ -L "$HOME/.bbcp" ]; then
+    if [ -f "$HOME/.bbcp" ] && [ -x "$HOME/.bbcp" ] && compatible "$HOME/.bbcp"; then
+        printf 'home %s\\n' "$version"
+    else
+        printf 'home -\\n'
+    fi
+    sum=$(digest "$HOME/.bbcp"); printf 'sum %s\\n' "${{sum:--}}"
 fi
-"""
-        response = run_ssh(host, probe).splitlines()
-        if len(response) == 2 and response[0] in ("home", "path"):
-            self.note_version(host, response[1])
-            return ("~/.bbcp", "Using ~/.bbcp") if response[0] == "home" else ("bbcp", "Using bbcp on remote PATH")
-        if response == ["existing"]:
-            raise OSError("Existing ~/.bbcp is incompatible or cannot run")
-        if len(response) != 3 or response[0] != "missing":
+if [ -f "$HOME/{RECORD}" ]; then
+    printf 'record %s\\n' "$(awk 'NR == 1 {{ print $1 }}' "$HOME/{RECORD}")"
+fi
+if compatible bbcp; then
+    printf 'path %s\\n' "$version"
+fi
+printf 'system %s %s\\n' "$(uname -s)" "$(uname -m)"
+""").splitlines()
+        found = {}
+        for line in lines:
+            key, _, value = line.partition(" ")
+            if key in ("home", "sum", "record", "path", "system") and key not in found:
+                found[key] = value
+        if len(found.get("system", "").split()) != 2 or ("sum" in found) != ("home" in found):
             raise OSError("Unexpected output from the remote bbcp check")
+        return found
+
+    def prepare(self, host):
+        ours = self.local_version()
+        found = self.survey(host)
+        home = found.get("home")
+        system, machine = found["system"].split()
+        unchecked = ""
+        record, digest = found.get("record", ""), found.get("sum", "-")
+        if not re.fullmatch(r"[0-9a-f]{64}", record):
+            record = ""
+        if home is not None and record:
+            if digest == "-":
+                unchecked = " (not checked: the server has no sha256sum)"
+            elif digest != record:
+                raise OSError(
+                    "~/.bbcp has changed since bbcptui put it there, so it could be damaged or replaced by somebody. "
+                    "“Update bbcp on Server” puts this program's there, and keeps the other as ~/.bbcp.old.")
+        # A copy that this app put there can be replaced with a newer one.
+        managed = home is not None and (
+            (record and digest == record) or (not record and home == RUST_ENGINE))
+        choices = [(version_key(version), place, version)
+                   for place, version in (("home", home), ("path", found.get("path")))
+                   if version and version != "-"]
+        best = max(choices, key=lambda choice: choice[0], default=None)
+        where = {"home": ("~/.bbcp", "Using ~/.bbcp"), "path": ("bbcp", "Using bbcp on remote PATH")}
+
+        def use(choice):
+            self.note_version(host, choice[2])
+            executable, status = where[choice[1]]
+            return executable, f"{status}, version {describe(choice[2])}{unchecked if choice[1] == 'home' else ''}"
+
+        if best and best[0] >= version_key(ours):
+            return use(best)
         if not self.allow_install:
+            if best:
+                return use(best)
             raise OSError("No compatible bbcp found; remote installation is disabled")
-        _, system, machine = response
-        self.install(host, protocol, self.build_for(system, machine))
-        return "~/.bbcp", "Installed bbcp as ~/.bbcp"
+        if home is None:
+            self.install(host, self.build_for(system, machine))
+            self.older.pop(host, None)
+            return "~/.bbcp", f"Installed bbcp {describe(ours)} as ~/.bbcp"
+        if managed:
+            try:
+                self.replace(host, self.build_for(system, machine), keep_all=False)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                if not best:
+                    raise
+                executable, status = use(best)
+                return executable, f"{status}. Updating it failed: {error}"
+            self.older.pop(host, None)
+            old = describe(home) if home != "-" else "one that could not run"
+            return "~/.bbcp", f"Updated bbcp on the server from {old} to {describe(ours)}"
+        if best:
+            return use(best)
+        raise OSError("Existing ~/.bbcp is incompatible or cannot run")
 
     def build_for(self, system, machine):
         """Find an executable for a server, which can differ from this computer."""
@@ -416,27 +517,37 @@ fi
 
     def update(self, host):
         """Put the bbcp from here on a server. Returns where the old one is, if there was one."""
-        protocol = self.local_version()
-        _, system, machine = ("", *run_ssh(host, "uname -s; uname -m").splitlines()[-2:])
-        build = self.build_for(system, machine)
+        ours = self.local_version()
+        found = self.survey(host)
+        home = found.get("home")
+        if home and home != "-" and version_key(home) > version_key(ours):
+            raise OSError(f"It has a newer bbcp ({describe(home)}) than this program ({describe(ours)}). "
+                          "Update bbcptui here instead.")
+        moved = self.replace(host, self.build_for(*found["system"].split()), keep_all=True)
+        self.check(host, refresh=True)
+        return f"~/{moved}" if moved else ""
+
+    def replace(self, host, build, keep_all):
+        """Install over ~/.bbcp, which becomes ~/.bbcp.old. With keep_all, an
+        older ~/.bbcp.old stays too, as ~/.bbcp.old.1 and so on."""
         # Copies that are running keep the file they started with.
-        moved = run_ssh(host, """
+        moved = run_ssh(host, f"""
 cd "$HOME" || exit 1
 [ -e .bbcp ] || [ -L .bbcp ] || exit 0
 old=.bbcp.old; number=1
-while [ -e "$old" ] || [ -L "$old" ]; do old=.bbcp.old.$number; number=$((number + 1)); done
-mv -- .bbcp "$old" && printf '%s\\n' "$old"
+while {'true' if keep_all else 'false'} && {{ [ -e "$old" ] || [ -L "$old" ]; }}; do old=.bbcp.old.$number; number=$((number + 1)); done
+mv -f -- .bbcp "$old" && printf '%s\\n' "$old"
 """)
         try:
-            self.install(host, protocol, build)
+            self.install(host, build)
         except (OSError, ValueError, subprocess.SubprocessError):
             if moved:
                 run_ssh(host, f'cd "$HOME" && [ ! -e .bbcp ] && mv -- {shlex.quote(moved)} .bbcp')
             raise
-        self.check(host, refresh=True)
-        return f"~/{moved}" if moved else ""
+        return moved
 
-    def install(self, host, protocol, build):
+    def install(self, host, build):
+        protocol, expected = self.protocol(), sha256(build)
         stage = run_ssh(
             host, 'cd "$HOME" && dir=$(mktemp -d .bbcp-install.XXXXXXXXXX) && printf "%s/%s\\n" "$PWD" "$dir"',
         )
@@ -462,12 +573,21 @@ mv -- .bbcp "$old" && printf '%s\\n' "$old"
             run_ssh(host, f"""
 set -e
 chmod 700 -- {quoted_candidate}
+digest() {{
+    {DIGEST}
+}}
+sum=$(digest {quoted_candidate})
+if [ -n "$sum" ] && [ "$sum" != {expected} ]; then
+    printf '%s\\n' 'The uploaded bbcp is not the same as the one here' >&2; exit 1
+fi
 version=$({quoted_candidate} '-#' </dev/null)
 case "$version" in
-    {protocol}|{protocol}.*) ;;
+    {protocol}|{protocol}.*|{protocol}-*) ;;
     *) printf '%s\\n' 'Uploaded bbcp reported an incompatible version' >&2; exit 1;;
 esac
 ln -T -- {quoted_candidate} "$HOME/.bbcp"
+# Without a tool for the SHA-256, the record is left empty, so it checks nothing.
+if [ -n "$sum" ]; then printf '%s  .bbcp\\n' "$sum"; fi > "$HOME/{RECORD}.new" && mv -f -- "$HOME/{RECORD}.new" "$HOME/{RECORD}"
 """)
         finally:
             try:

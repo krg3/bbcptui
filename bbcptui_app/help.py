@@ -59,7 +59,7 @@ SITES AND SECURITY
 
 Connections use ssh, with your own keys, configuration, and known hosts. A site can have a private key of its own. If a key has a passphrase, unlock it with ssh-add first. If ssh does not know a server, or its host key has changed, you see the fingerprint and decide. Passwords are not supported.
 
-Servers need GNU find for browsing. If a Linux server has no bbcp, the app uploads one as ~/.bbcp. It never replaces one that is there. Run "make remote-bbcp" once to build the programs it uploads.
+Servers need GNU find for browsing. If a Linux server has no bbcp, the app uploads one as ~/.bbcp. It updates a ~/.bbcp that it put there when it has a newer one, and keeps the old one as ~/.bbcp.old. It never replaces a newer bbcp, or one that somebody else put there. Each time it connects, it checks that ~/.bbcp is still the file it uploaded. Run "make remote-bbcp" once to build the programs it uploads.
 
 File contents travel directly between the two bbcp programs. They are encrypted if both have version 2 of the protocol. If a firewall blocks them, both sides connect to each other at the same moment, and if that fails as well, the data goes through ssh. Both sides need a recent bbcp for that. The log warns about copies that are not.
 

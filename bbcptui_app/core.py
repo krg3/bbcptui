@@ -11,11 +11,12 @@ import shlex
 import time
 from collections import deque
 
+from . import merge
 from .directory_cache import DirectoryCache
 from .history import Record
 from .panel import Panel, count, format_size
 from .preferences import FOLDER_MODES, LARGE_FILE_MIB, STREAM_COUNTS, VERIFY_MODES, Bookmark, Server, parse_speed
-from .remote import CONNECTIONS, HostKeyProblem
+from .remote import CONNECTIONS, HostKeyProblem, describe
 from .tasks import ERRORS, Tasks
 from .transfers import Location, Transfer
 
@@ -233,8 +234,8 @@ class Core:
             remote.checking.discard(login)
             self.say(f"{login}: {status}", "good")
             if login in remote.older:
-                self.say(f"{login} has an older bbcp ({remote.older[login]}). “Update bbcp on Server” replaces it with one that "
-                         "gets around firewalls.")
+                self.say(f"{login} has an older bbcp ({describe(remote.older[login])}). “Update bbcp on Server” replaces it "
+                         f"with this program's ({describe(remote.version)}).")
 
         def failed(error):
             remote.checking.discard(login)
@@ -253,9 +254,11 @@ class Core:
     def update_question(self):
         """What to ask before bbcp on the connected server is replaced."""
         login = self.site.login
-        version = self.queue.remote.older.get(login)
-        now = "has an older bbcp" if version else "is up to date or has no bbcp"
-        return (f"{login} {now}. Put the one that comes with this program there, as ~/.bbcp?\n\n"
+        remote = self.queue.remote
+        version = remote.older.get(login)
+        now = f"has an older bbcp ({describe(version)})" if version else "is up to date or has no bbcp"
+        ours = f" ({describe(remote.version)})" if remote.version else ""
+        return (f"{login} {now}. Put the one that comes with this program{ours} there, as ~/.bbcp?\n\n"
                 "It encrypts copies, and gets around firewalls that block its port. "
                 "An existing ~/.bbcp stays there as ~/.bbcp.old.")
 
@@ -408,6 +411,46 @@ class Core:
         """Those of the entries that the other side already has."""
         present = {entry.name for entry in self.panels[1 - side].everything}
         return [entry for entry in entries if entry.name in present]
+
+    def both_folders(self, side, entries):
+        """Those of the entries that are folders on both sides."""
+        there = {entry.name for entry in self.panels[1 - side].everything if entry.kind == "d"}
+        return [entry for entry in entries if entry.kind == "d" and entry.name in there]
+
+    def compare_folders(self, source, target, entries, done):
+        """Find what the copies of folders lack, and call `done` with that."""
+        def is_queued(folder):
+            return any((job.directory if job.names else job.target).is_within(folder)
+                       or job.recursive and folder.is_within(job.target) for job in self.queue.jobs)
+
+        queued = [entry for entry in entries if is_queued(target.child(entry.name))]
+        if queued:
+            # What these copies will bring is not there yet.
+            self.say(f"“{queued[0].name}” is being copied already, or waits in the queue. Try again after that.", "bad")
+            return
+        self.say(f"Comparing {f'“{entries[0].name}”' if len(entries) == 1 else count(len(entries), 'folder')} on both sides…")
+        self.tasks.start(
+            lambda: [merge.compare(source.child(entry.name), target.child(entry.name)) for entry in entries],
+            done, self.fail)
+
+    def complete(self, differences):
+        """Queue what the copies of folders lack. Returns how many were added."""
+        before = len(self.queue.jobs)
+        for difference in differences:
+            for path in difference.folders:
+                parent, _ = posixpath.split(path)
+                self.add(difference.source.child(path), difference.target.child(parent) if parent else difference.target, True)
+            for folder, files in difference.files.items():
+                source, target = ((place.child(folder) if folder else place) for place in (difference.source, difference.target))
+                names, sizes, partial = zip(*files)
+                if len(files) == 1:
+                    self.add(source.child(names[0]), target, size=sizes[0], overwrite=partial[0])
+                else:
+                    self.add(source, target, size=sum(sizes), names=names, sizes=sizes, overwrite=any(partial))
+        for difference in differences:
+            name = posixpath.basename(difference.target.path)
+            self.say(f"“{name}”: {difference.summary}.", "good" if difference.is_complete else "panel")
+        return len(self.queue.jobs) - before
 
     def copy(self, side, entries, overwrite=False):
         """Queue entries of one pane for the folder in the other.

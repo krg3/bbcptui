@@ -12,3 +12,4 @@ __pycache__/
 /debian/bbcptui.*
 /debian/files
 /debian/debhelper-build-stamp
+/VERSION

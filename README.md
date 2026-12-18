@@ -70,7 +70,8 @@ It uses the toolkit of the desktop: Qt on KDE, LXQt, and macOS, and GTK on GNOME
 
 On a Mac, `make macos` builds a self-contained `bbcp.app` and a disk image in `dist`. It needs `rustup` and `zig` for the Linux builds that the app uploads to servers. The app runs on the same type of processor and at least the macOS version that the Python on the building Mac is made for. It is not signed by a registered developer, so on another Mac, right-click it and choose **Open** the first time, or allow it in System Settings under **Privacy & Security**.
 
-- **Transfers.** Double-click a file, drag it to the other list, or use **Upload** and **Download** from the context menu. These start at once. **Add Files to Queue** waits for **Process Queue** (Ctrl+P). If the target exists, the app asks whether to overwrite or skip it. You can also drop files from other programs on a list.
+- **Transfers.** Double-click a file, drag it to the other list, or use **Upload** and **Download** from the context menu. These start at once. **Add Files to Queue** waits for **Process Queue** (Ctrl+P). **Pause Transfers** freezes the running copy, and continues it from there when you click it again. If the target exists, the app asks whether to overwrite or skip it. For a folder that is there already, it compares both sides first, and can copy only what is missing. You can also drop files from other programs on a list.
+- **Opening files.** **Open** in the context menu of a local file opens it with the application your desktop uses for that type of file.
 - **Comparing.** Directory Comparison (Ctrl+O) marks what only one side has in red, and files with different sizes in yellow. Synchronized Browsing (Ctrl+Y) opens the same folders on both sides.
 - **Differences from FileZilla.** There is no password login, search, or tabs for several servers. One transfer runs at a time, and bbcp gives it several connections.
 
@@ -101,7 +102,11 @@ Type the first letters of a name to jump to it in the window. The same letter ag
 
 Connections use `ssh` with your own keys and configuration. Passwords are not supported, and the app never accepts a host key by itself. If SSH does not know a server, the app shows the fingerprint of its key and asks whether to trust it. If the key is different from the saved one, it warns you, because somebody could be intercepting the connection, and replaces the saved key only if you say so. It saves keys in your own `known_hosts` and keeps the previous file as `known_hosts.old`. The app logs in once per server and shares that connection, which keeps browsing quick on distant servers. Server folders open in the background, and listings are reused for five minutes. **Ctrl+R** reads them again.
 
-Servers need GNU `find` for browsing. On connection, the app looks for `~/.bbcp` and then for `bbcp` on the PATH, and checks its version. If there is neither, it uploads one as `~/.bbcp`. It never replaces a file that is there unless you ask for it. Use `--no-remote-install` to only check.
+Servers need GNU `find` for browsing. On connection, the app looks for `~/.bbcp` and for `bbcp` on the PATH, and uses whichever has the higher version. If there is neither, it uploads one as `~/.bbcp`. Use `--no-remote-install` to only check.
+
+The app keeps a `~/.bbcp` that it uploaded up to date. If its own bbcp is newer, it puts that one there and keeps the old one as `~/.bbcp.old`. It never replaces a newer bbcp, or one that somebody else put there. For those, **Update bbcp on Server** asks first and keeps every older copy, as `~/.bbcp.old`, `~/.bbcp.old.1`, and so on.
+
+After an upload, the app compares the SHA-256 of the file on the server with its own and writes it to `~/.bbcp.sha256`. Each time it connects, it checks `~/.bbcp` against that record and refuses to run a copy that has changed. This catches damaged or half-finished uploads and a replaced file. It cannot protect against somebody who controls the server, since the server runs the check. The server needs `sha256sum`, `shasum`, or `openssl` for it.
 
 The uploaded program has to match the server. Run `make remote-bbcp` once to build it for Linux on x86_64 and ARM. This needs [rustup](https://rustup.rs) and [zig](https://ziglang.org), and the results run on any distribution. Without them, the app can only upload its own bbcp, from a Linux computer to a server with the same type of processor.
 
@@ -191,25 +196,33 @@ bbcp's recursive copy requests files one at a time and waits a network round tri
 
 **Streams.** With protocol 2, this is the most parallel connections to use, and bbcp finds the best number by itself. With protocol 1, each transfer uses this many (`-s`) with a 4 MiB window each (`-w 4m`). bbcp's defaults of 4 streams and a 128 KiB window limit throughput on links with high round-trip time. On links that drop packets, each TCP connection slows sharply after a loss, so more streams recover much of the lost throughput. The kernel can cap the window at `net.core.rmem_max` and `net.core.wmem_max`.
 
+## Versions
+
+The version comes from the names of the commits: a commit named `2.6` is version 2.6, and each commit after the first one with that name adds one, as 2.6+1 and 2.6+2. `make version` prints it. The builds of bbcp carry it, so `bbcp -#` shows `17.12.00.00.0.3-2.6`. Peers only compare the first 11 characters, so older versions of bbcp still work with them.
+
+`make remote-bbcp` and the packages are only made from a commit, since uncommitted changes have no version. The packages also check that the builds of bbcp are from that commit, and the Debian package that `debian/changelog` has an entry for the version. When you make a release, name the commit with the new version and add that entry in the same commit.
+
+`make sign` writes `dist/SHA256SUMS` with the SHA-256 of every file in `dist`, and signs it with your GPG key as `dist/SHA256SUMS.asc`. Others can check the files with `gpg --verify SHA256SUMS.asc && sha256sum -c SHA256SUMS`, once they have your public key.
+
 ## Linux packages
 
-All packages install `bbcptui` on PATH and include a private copy of bbcp. The package version is 1.5 on Debian, 1.5-1 on Arch, and 1.5-1 for RPM. All bundle bbcp 17.12.00.00.0.
+All packages install `bbcptui` on PATH and include a private copy of bbcp. This is the Rust version, [bbcp-rs](bbcp-rs/README.md), as a static build that needs no libraries. Commit your changes, then run `make remote-bbcp` before you build any of them. It also makes the builds for servers.
 
-- **Debian 13 (amd64)**. Install the built package with `sudo apt install ./bbcptui_1.5_amd64.deb`. To rebuild on Debian, install `build-essential debhelper libssl-dev zlib1g-dev libnsl-dev` run `make remote-bbcp` to include the bbcp for servers, and then run `dpkg-buildpackage -b -us -uc` from this checkout. The build writes the package one directory above the checkout.
-- **Arch Linux (x86_64)**. With `base-devel` available, run `makepkg -s` from this checkout. Install the result with `sudo pacman -U ./bbcptui-1.5-1-x86_64.pkg.tar.zst`.
+- **Debian 13 or later (amd64)**. Install the built package with `sudo apt install ./bbcptui_<version>_amd64.deb`. To rebuild on Debian, install `build-essential debhelper` and run `dpkg-buildpackage -b -us -uc` from this checkout. The build writes the package one directory above the checkout.
+- **Arch Linux (x86_64)**. With `base-devel` available, run `makepkg -s` from this checkout. Install the result with `sudo pacman -U ./bbcptui-<version>-x86_64.pkg.tar.zst`.
 
 ### RPM packages
 
 Use the RPM for your release and install it with `sudo dnf install ./<package>.rpm`. Fedora 44 and 45 use the `.fc44` and `.fc45` builds. CentOS Stream, RHEL, and Rocky Linux use the Enterprise Linux build for their major version, `.el9` or `.el10`. The EL9 build uses Python 3.12.
 
-To rebuild on the target distribution, install `rpm-build gcc-c++ make openssl-devel zlib-devel redhat-rpm-config` and Python 3.12 on EL9 or Python 3 on Fedora and EL10. Fedora 45 also requires `add-determinism` and `linkdupes`. From the checkout, run
+To rebuild on the target distribution, install `rpm-build make redhat-rpm-config` and Python 3.12 on EL9 or Python 3 on Fedora and EL10. Fedora 45 also requires `add-determinism` and `linkdupes`. From the checkout, run
 
 ```sh
 make rpm-source
-rpmbuild -ba --define "_sourcedir $PWD/dist" packaging/rpm/bbcptui.spec
+rpmbuild -ba --define "_sourcedir $PWD/dist" dist/bbcptui.spec
 ```
 
-The binary packages are platform-specific. The bundled source includes a NetLogger notice granting reproduction for non-commercial purposes. The bbcptui checkout does not declare a license for the TUI itself.
+The binary packages are platform-specific. The bbcptui checkout does not declare a license for the TUI itself.
 
 ## Upstream source
 

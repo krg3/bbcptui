@@ -3,8 +3,15 @@
 # on any distribution. Needs rustup, with its musl targets, and zig.
 #
 # usage: build-static.sh <output folder>
+# The builds carry the version of the commit they are made from, so this
+# refuses uncommitted changes. RELEASE=<version> overrides that, for testing.
 set -eu
 output=${1:?usage: build-static.sh <output folder>}
+release=${RELEASE:-$("$(dirname "$0")/../packaging/version.sh" --release)}
+case "$release" in
+    *[!0-9.+]*|"") echo "build-static.sh: not a version: $release" >&2; exit 1;;
+esac
+export BBCP_VERSION="17.12.00.00.0.3-$release"
 mkdir -p "$output"
 output=$(cd "$output" && pwd)
 cd "$(dirname "$0")"
@@ -34,4 +41,6 @@ for machine in x86_64 aarch64; do
     cp "target/$target/release/bbcp" "$output/linux-$machine.new"
     mv "$output/linux-$machine.new" "$output/linux-$machine"
 done
+echo "$release" > "$output/VERSION"
 ls -l "$output"
+"$output/linux-$(uname -m)" -# 2>/dev/null || true

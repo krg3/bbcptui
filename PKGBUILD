@@ -1,28 +1,23 @@
-# Build from a bbcptui source checkout with makepkg.
+# Build from a bbcptui source checkout with makepkg, after `make remote-bbcp`.
 pkgname=bbcptui
-pkgver=1.5
+# The version comes from the names of the commits.
+pkgver=$(packaging/version.sh 2>/dev/null || echo 0)
 pkgrel=1
 pkgdesc='Dual-pane terminal file browser and transfer queue for bbcp'
 arch=('x86_64')
 url='https://github.com/krg3/bbcptui'
-license=('LicenseRef-bbcptui' 'LGPL-3.0-or-later' 'GPL-3.0-only' 'LicenseRef-NetLogger')
-depends=('glibc' 'gcc-libs' 'openssl' 'zlib' 'python>=3.10' 'openssh' 'findutils' 'libnsl' 'python-watchdog')
+license=('LicenseRef-bbcptui' 'LGPL-3.0-or-later')
+depends=('python>=3.10' 'openssh' 'findutils' 'python-watchdog')
 optdepends=('python-gobject: graphical version with GTK' 'gtk4: graphical version with GTK'
             'pyside6: graphical version with Qt'
             'apprise: reports through services such as ntfy and Telegram')
-options=('!debug')
+# The builds of bbcp are static, and one is for another architecture.
+options=('!debug' '!strip')
 
 prepare() {
     mkdir -p "$srcdir/$pkgname"
-    tar -C "$startdir" --exclude='__pycache__' --exclude='*.i' \
-        --exclude='vendor/bbcp/bin' --exclude='vendor/bbcp/obj' \
-        -cf - Makefile README.md bbcptui bbcptui-gui bbcptui-watch bbcptui_app packaging/bbcptui.desktop vendor/bbcp debian/copyright |
-        tar -C "$srcdir/$pkgname" -xf -
-}
-
-build() {
-    cd "$srcdir/$pkgname"
-    make
+    make -s -C "$startdir" package-source > "$srcdir/source.tar"
+    tar -C "$srcdir/$pkgname" -xf "$srcdir/source.tar"
 }
 
 package() {

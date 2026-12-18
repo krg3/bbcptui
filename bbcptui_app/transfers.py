@@ -54,6 +54,10 @@ class Location:
     def child(self, name):
         return Location(posixpath.normpath(posixpath.join(self.path, name)), self.host)
 
+    def is_within(self, other):
+        """Whether this is the other location or inside it."""
+        return self.host == other.host and f"{self.path.rstrip('/')}/".startswith(f"{other.path.rstrip('/')}/")
+
     def __str__(self):
         return f"{self.host}:{self.path}" if self.host else self.path
 
@@ -129,6 +133,31 @@ class Location:
                             path = os.path.relpath(os.path.join(folder, name), self.path)
                             sizes[posixpath.join(posixpath.basename(self.path.rstrip("/")), path)] = details.st_size
         return total, sizes
+
+    def tree(self):
+        """Everything in a folder and those below, as {path: (kind, size, mode)}."""
+        if self.host:
+            output = self.run(f"find {shlex.quote(self.path.rstrip('/'))}/ -mindepth 1 -printf '%y\\0%s\\0%m\\0%P\\0'",
+                              timeout=600)
+            fields = output.split(b"\0")
+            if fields[-1] or (len(fields) - 1) % 4:
+                raise OSError("Unexpected output from remote find")
+            return {os.fsdecode(fields[i + 3]): (os.fsdecode(fields[i]), int(fields[i + 1]), int(fields[i + 2], 8))
+                    for i in range(0, len(fields) - 1, 4)}
+
+        def fail(error):
+            # Otherwise an unreadable folder would look like an empty one.
+            raise error
+
+        result = {}
+        for folder, folders, names in os.walk(self.path, onerror=fail):
+            for name in (*folders, *names):
+                path = os.path.join(folder, name)
+                details = os.lstat(path)
+                kind = next((kind for kind, test in (("f", stat.S_ISREG), ("d", stat.S_ISDIR), ("l", stat.S_ISLNK))
+                             if test(details.st_mode)), "?")
+                result[os.path.relpath(path, self.path)] = kind, details.st_size, stat.S_IMODE(details.st_mode)
+        return result
 
     def preview(self, name, limit=65536):
         """Return the start of a file as text."""
@@ -565,6 +594,12 @@ class Transfer:
         return ssh_command(location.host, script) if location.host else ["sh", "-c", script]
 
 
+# A paused copy runs for a moment at this interval. Otherwise bbcp gives up after
+# a minute without a sign of life, and firewalls forget idle connections.
+PULSE_INTERVAL = 20
+PULSE = 0.3
+
+
 class Background:
     """Run a command without blocking the interface and collect its output."""
 
@@ -697,6 +732,43 @@ class TransferQueue:
         self.directory_progress = None
         self.verification = None
         self.scan = None
+        # When the transfers were paused, or None.
+        self.paused = None
+        # Whether the paused copy runs for a moment, and when that changes.
+        self.pulsing, self.pulse = False, 0
+
+    def pause(self):
+        """Freeze the running copy where it is, and start no others."""
+        if self.paused is None:
+            self.paused = time.time()
+            self.pulsing, self.pulse = False, time.monotonic() + PULSE_INTERVAL
+            self.signal(signal.SIGSTOP)
+
+    def resume(self):
+        if self.paused is None:
+            return
+        if self.active:
+            # The pause does not count for the duration and the average speed.
+            self.active.started += time.time() - self.paused
+        self.paused = None
+        self.signal(signal.SIGCONT)
+
+    def signal(self, number):
+        """Signal the running copy. False if there is none."""
+        if not self.process or self.process.poll() is not None:
+            return False
+        try:
+            os.killpg(self.process.pid, number)
+        except ProcessLookupError:
+            return False
+        return True
+
+    def keep_alive(self):
+        """Let a paused copy run for a moment from time to time."""
+        if time.monotonic() >= self.pulse:
+            self.pulsing = not self.pulsing
+            self.pulse = time.monotonic() + (PULSE if self.pulsing else PULSE_INTERVAL)
+            self.signal(signal.SIGCONT if self.pulsing else signal.SIGSTOP)
 
     @property
     def has_work(self):
@@ -742,6 +814,12 @@ class TransferQueue:
         self.on_finish(job)
 
     def tick(self):
+        if self.paused is not None:
+            self.keep_alive()
+            # What is done stays as it is, so that no next step begins. A copy
+            # that failed or was cancelled ends now.
+            if not self.process or not self.process.poll():
+                return
         if self.verification:
             result = self.verification.poll()
             if result is None:
@@ -823,6 +901,8 @@ class TransferQueue:
                 return
             self.finish(job, job.state)
 
+        if self.paused is not None:
+            return
         job = self.urgent
         self.urgent = None
         if job is None and self.enabled:
@@ -887,11 +967,7 @@ class TransferQueue:
                 setattr(self, name, None)
                 self.finish(self.active, state)
                 return
-        if self.process and self.process.poll() is None:
-            try:
-                os.killpg(self.process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                return
+        if self.signal(signal.SIGKILL):
             self.stop_state = state
 
     def close(self):

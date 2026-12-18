@@ -4,8 +4,10 @@ Run with: python3 -m unittest discover tests
 """
 
 import os
+import posixpath
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -97,10 +99,54 @@ class Watching(Files):
     def test_older_bbcp_on_servers(self):
         from bbcptui_app.remote import RemoteBBCP
         here = RemoteBBCP("bbcp")
-        here.version = "17.12.00.00.0.3"
-        for version, older in (("17.12.00.00.0", True), ("17.12.00.00.0.3", False), ("17.12.00.00.0.10", False)):
+        here.version = "17.12.00.00.0.3-2.6+1"
+        for version, older in (("17.12.00.00.0", True), ("17.12.00.00.0.3", True), ("17.12.00.00.0.3-2.6", True),
+                               ("17.12.00.00.0.3-2.6+1", False), ("17.12.00.00.0.3-2.6.1", False),
+                               ("17.12.00.00.0.3-2.10", False)):
             here.note_version("box", version)
-            self.assertEqual("box" in here.older, older)
+            self.assertEqual("box" in here.older, older, version)
+
+    def test_choosing_and_updating_bbcp_on_servers(self):
+        from bbcptui_app.remote import RemoteBBCP
+        ours, newer, old = "17.12.00.00.0.3-2.6", "17.12.00.00.0.3-2.7", "17.12.00.00.0.3-2.5"
+        good, bad = "a" * 64, "b" * 64
+        cases = (
+            # What the server has; what happens.
+            ({}, "install"),
+            ({"home": ours, "sum": good, "record": good}, "~/.bbcp"),
+            ({"home": newer, "sum": good, "record": good}, "~/.bbcp"),
+            ({"home": old, "sum": good, "record": good}, "update"),
+            ({"home": "17.12.00.00.0.3", "sum": good}, "update"),
+            ({"home": old, "sum": good}, "~/.bbcp older"),
+            ({"home": old, "sum": bad, "record": good}, "changed"),
+            ({"home": ours, "sum": "-", "record": good}, "~/.bbcp"),
+            ({"home": old, "sum": good, "path": newer}, "bbcp"),
+            ({"home": newer, "sum": good, "path": newer}, "~/.bbcp"),
+            ({"path": old}, "install"),
+            ({"home": "-", "sum": good}, "incompatible"),
+            ({"home": "-", "sum": good, "record": good}, "update"),
+        )
+        for server, expected in cases:
+            here = RemoteBBCP("bbcp")
+            here.version = ours
+            done = []
+            here.survey = lambda host: {**server, "system": "Linux x86_64"}
+            here.build_for = lambda system, machine: "build"
+            here.install = lambda host, build: done.append("install")
+            here.replace = lambda host, build, keep_all: done.append("update")
+            try:
+                executable, status = here.prepare("box")
+            except OSError as error:
+                outcome = "changed" if "changed" in str(error) else "incompatible"
+            else:
+                outcome = done[0] if done else executable + (" older" if "box" in here.older else "")
+            self.assertEqual(outcome, expected, server)
+
+        here = RemoteBBCP("bbcp")
+        here.version = ours
+        here.survey = lambda host: {"home": newer, "sum": good, "system": "Linux x86_64"}
+        with self.assertRaisesRegex(OSError, "newer bbcp"):
+            here.update("box")
 
     def test_resuming_keeps_its_notes_with_the_file(self):
         (self.folder / "a").touch()
@@ -219,6 +265,44 @@ class Settings(Files):
         self.assertEqual(queue.speed_limit(), 0)
         # Turning it off keeps the number.
         self.assertEqual(Config(path).preferences.speed_limit, 4 << 20)
+
+    def test_pausing_freezes_the_running_copy(self):
+        count, queue = self.folder / "count", TransferQueue("/no/bbcp")
+        command = ["sh", "-c", f"while [ ! -e {self.folder}/stop ]; do echo x >> {count}; sleep .01; done"]
+
+        def wait(condition):
+            end = time.time() + 10
+            while not condition():
+                self.assertLess(time.time(), end)
+                queue.tick()
+                time.sleep(.01)
+
+        lines = lambda: count.read_text().count("x") if count.exists() else 0
+        jobs = [Transfer(Location(f"/a/{name}"), Location("/b"), False) for name in ("one", "two")]
+        queue.jobs = list(jobs)
+        self.addCleanup(queue.close)
+        with mock.patch.object(Transfer, "command", return_value=command):
+            wait(lambda: lines() > 2)
+            queue.pause()
+            time.sleep(.1)
+            before = lines()
+            time.sleep(.2)
+            self.assertEqual(lines(), before)
+            # It runs for a moment, so that the other side does not give up.
+            queue.pulse = 0
+            wait(lambda: lines() > before)
+            queue.resume()
+            before = lines()
+            wait(lambda: lines() > before + 2)
+            self.assertEqual(jobs[0].state, "Running")
+            queue.pause()
+            queue.cancel()
+            wait(lambda: jobs[0].state == "Cancelled")
+            queue.tick()
+            self.assertIsNone(queue.active)
+            (self.folder / "stop").touch()
+            queue.resume()
+            wait(lambda: jobs[1].state == "Done")
 
     def test_queue_size_includes_folders(self):
         folder = self.folder / "photos"
@@ -380,10 +464,13 @@ class FakeWindow(Window):
     """Records what it is told, and answers questions with `answer`."""
 
     def __init__(self):
-        self.chosen, self.asked, self.answer = {}, [], None
+        self.chosen, self.asked, self.answer, self.opened = {}, [], None, []
 
     def selected(self, side):
         return self.chosen.get(side, [])
+
+    def open_file(self, path):
+        self.opened.append(path)
 
     def choose(self, title, text, choices, done):
         self.asked.append(text)
@@ -409,6 +496,19 @@ class Graphical(Files):
     def entries(self, *names):
         return [entry for entry in self.main.panels[0].entries if entry.name in names]
 
+    def test_opening_local_files(self):
+        self.main.side = 0
+        for names, enabled in ((("one",), True), (("one", "two"), True), (("sub",), False), ((), False)):
+            self.window.chosen[0] = self.entries(*names)
+            self.assertEqual(self.main.enabled("open"), enabled, names)
+        self.window.chosen[0] = self.entries("one", "two")
+        self.main.run("open")
+        self.assertEqual(self.window.opened, [str(Path(self.sides[0].path, name)) for name in ("one", "two")])
+        # Files on the other side could be on a server.
+        self.main.side = 1
+        self.window.chosen[1] = [entry for entry in self.main.panels[1].entries if entry.name == "two"]
+        self.assertFalse(self.main.enabled("open"))
+
     def test_existing_files_are_asked_about(self):
         self.main.transfer(False, 0, self.entries("one"))
         self.assertEqual((len(self.main.queue.jobs), self.window.asked), (1, []))
@@ -422,10 +522,61 @@ class Graphical(Files):
         self.assertEqual([job.overwrite for job in self.main.queue.jobs], [False, True])
         self.assertFalse(self.main.queue.enabled)
 
+    def compared(self):
+        end = time.time() + 10
+        while self.main.tasks.running:
+            self.assertLess(time.time(), end)
+            self.main.tasks.poll()
+            time.sleep(.01)
+
     def test_merging_a_folder_does_not_use_tar(self):
         self.window.answer = "overwrite"
         self.main.transfer(False, 0, self.entries("sub"))
+        self.compared()
         self.assertFalse(self.main.queue.jobs[0].stream)
+
+    def test_completing_a_folder(self):
+        here, there = (Path(side.path, "sub") for side in self.sides)
+        for folder in (here, there):
+            (folder / "both").mkdir()
+            (folder / "same").write_text("same")
+        for name, text in (("lost", "12"), ("both/lost", "1"), ("part", "12345"), ("hidden", "12"), ("larger", "1"), ("new/in/file", "1")):
+            (here / name).parent.mkdir(parents=True, exist_ok=True)
+            (here / name).write_text(text)
+        (there / "part").write_text("123")
+        (there / "larger").write_text("12")
+        (there / "extra").write_text("only there")
+        # What bbcp leaves if it is stopped just before the end.
+        (there / "hidden").write_text("12")
+        (there / "hidden").chmod(0o200)
+        self.window.answer = "complete"
+        self.main.transfer(True, 0, self.entries("sub", "one"))
+        self.compared()
+        self.assertIn("2 files and 1 folder missing, 2 files smaller or unfinished, 1 file already there", self.window.asked[0])
+        jobs = {(posixpath.relpath(job.target.path, self.sides[1].path), job.recursive): job for job in self.main.queue.jobs}
+        self.assertEqual(set(jobs), {("one", False), ("sub/new", True), ("sub", False), ("sub/both/lost", False)})
+        together = jobs["sub", False]
+        self.assertEqual((together.names, together.sizes, together.overwrite), (("hidden", "lost", "part"), (2, 2, 5), True))
+        self.assertFalse(jobs["sub/both/lost", False].overwrite)
+        self.assertTrue(jobs["sub/new", True].stream)
+        self.assertTrue(self.main.queue.enabled)
+        for job in jobs.values():
+            job.check()
+        # Until these are done, another comparison would find the same again.
+        self.main.transfer(True, 0, self.entries("sub"))
+        self.assertEqual((len(self.main.queue.jobs), len(self.window.asked)), (4, 1))
+
+    def test_a_complete_folder_needs_nothing(self):
+        for side in self.sides:
+            Path(side.path, "sub", "same").write_text("same")
+        self.window.choose = lambda title, text, choices, done: self.window.asked.append(dict(choices))
+        self.main.transfer(True, 0, self.entries("sub"))
+        self.compared()
+        self.assertEqual(set(self.window.asked[0]), {"overwrite", "skip"})
+        self.window.confirm = lambda *arguments: self.fail("There is nothing to ask")
+        self.main.drop(1, [f"{self.sides[0].path}/sub"])
+        self.compared()
+        self.assertEqual(self.main.queue.jobs, [])
 
     def test_comparison_and_synchronized_browsing(self):
         self.main.run("compare")

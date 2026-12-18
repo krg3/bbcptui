@@ -15,6 +15,13 @@ License: LGPL-3.0-or-later
  or any later version. The full text ships as bbcp-COPYING.LESSER and is also
  available on Debian in /usr/share/common-licenses/LGPL-3.
 
+Files: bbcp-rs/*
+Copyright: 2002-2017 Board of Trustees of the Leland Stanford, Jr., University
+           bbcptui contributors
+License: LGPL-3.0-or-later
+ A rewrite of bbcp in Rust, which is the program in this package. The full text
+ is available on Debian in /usr/share/common-licenses/LGPL-3.
+
 Files: vendor/bbcp/LICENSE
 Copyright: 2007 Free Software Foundation, Inc.
 License: GPL-3.0-only

@@ -1,16 +1,14 @@
 Name:           bbcptui
-Version:        1.5
+# make rpm-source fills in the version, in dist/bbcptui.spec.
+Version:        @VERSION@
 Release:        1%{?dist}
 Summary:        Dual-pane terminal file browser and transfer queue for bbcp
-License:        LicenseRef-bbcptui AND LGPL-3.0-or-later AND GPL-3.0-only AND LicenseRef-NetLogger
+License:        LicenseRef-bbcptui AND LGPL-3.0-or-later
 URL:            https://github.com/krg3/bbcptui
 Source0:        %{name}-%{version}.tar.gz
 ExclusiveArch:  x86_64
 
-BuildRequires:  gcc-c++
 BuildRequires:  make
-BuildRequires:  openssl-devel
-BuildRequires:  zlib-devel
 BuildRequires:  redhat-rpm-config
 %if 0%{?fedora} >= 45
 BuildRequires:  /usr/bin/add-det
@@ -35,6 +33,9 @@ Requires:       python3 >= 3.10
 Requires:       python3-watchdog
 %endif
 %global __brp_python_bytecompile %{nil}
+# The builds of bbcp are static, and one is for another architecture.
+%global debug_package %{nil}
+%global __strip /bin/true
 
 %description
 Browse local and SSH directories, queue file and directory transfers, and
@@ -46,21 +47,20 @@ The package includes a private copy of the bbcp transfer engine.
 sed -i '1c#!%{python_bin}' bbcptui bbcptui-gui bbcptui-watch
 
 %build
-%make_build LNXLIBS64="-lpthread -lrt -lz -lcrypto"
+# The source has static builds of bbcp-rs, from `make remote-bbcp`.
 
 %install
-%make_install PREFIX=%{_prefix} LNXLIBS64="-lpthread -lrt -lz -lcrypto"
+%make_install PREFIX=%{_prefix}
 rm -f "%{buildroot}%{_docdir}/%{name}/bbcp-LICENSE" \
-      "%{buildroot}%{_docdir}/%{name}/bbcp-COPYING.LESSER" \
-      "%{buildroot}%{_docdir}/%{name}/NetLogger.h"
+      "%{buildroot}%{_docdir}/%{name}/bbcp-COPYING.LESSER"
 
 %check
 %{python_bin} -c 'import curses'
 "%{buildroot}%{_bindir}/bbcptui" --help
-test "$("%{buildroot}%{_prefix}/lib/%{name}/bbcp" -#)" = 17.12.00.00.0
+test "$("%{buildroot}%{_prefix}/lib/%{name}/bbcp" -#)" = 17.12.00.00.0.3-%{version}
 
 %files
-%license vendor/bbcp/LICENSE vendor/bbcp/src/COPYING.LESSER vendor/bbcp/src/NetLogger.h debian/copyright
+%license bbcp-rs/COPYING bbcp-rs/COPYING.LESSER debian/copyright
 %{_bindir}/bbcptui
 %{_bindir}/bbcptui-gui
 %{_bindir}/bbcptui-watch
@@ -71,11 +71,23 @@ test "$("%{buildroot}%{_prefix}/lib/%{name}/bbcp" -#)" = 17.12.00.00.0
 %{_prefix}/lib/%{name}/bbcptui-gui
 %{_prefix}/lib/%{name}/bbcptui-watch
 %{_prefix}/lib/%{name}/bbcp
+%{_prefix}/lib/%{name}/remote-bbcp/
 %{_prefix}/lib/%{name}/bbcptui_app/
 %dir %{_docdir}/%{name}
 %doc %{_docdir}/%{name}/README.md
 
 %changelog
+* Fri Dec 18 2026 Kyle Grablander <kyle.grablander@gmail.com> - 2.6-1
+- Take the version from the commit, and carry it in the builds of bbcp.
+- Update bbcp on servers when this version is newer, and check its SHA-256.
+- Pause copies, and copy only what is missing in folders already there.
+- Open local files with the default application, from the context menu.
+
+* Thu Dec 17 2026 Kyle Grablander <kyle.grablander@gmail.com> - 2.5+4-1
+- Use the Rust version of bbcp, which encrypts copies and needs no libraries.
+- Include builds of it for x86_64 and ARM servers.
+- Add a graphical version and watched folders.
+
 * Wed Dec 09 2026 Kyle Grablander <kyle.grablander@gmail.com> - 1.5-1
 - Stream folders with tar, add compression, verify options, and 32 streams.
 

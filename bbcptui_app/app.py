@@ -1,6 +1,7 @@
 """The main window: local files, server files, and transfers."""
 
 import curses
+import posixpath
 import textwrap
 import time
 
@@ -44,7 +45,8 @@ class App(Core):
         self.offsets = [0, 0, 0, 0]
         self.filtering = None
         self.page = 10
-        # Host keys to ask about, as soon as no other dialog is open.
+        # Title, text, label for yes, and what to do then. They are asked as
+        # soon as no other dialog is open.
         self.questions = []
         super().__init__(queue, config, history)
         self.ui = Screen(window, config.preferences.theme, mouse_enabled)
@@ -62,7 +64,7 @@ class App(Core):
         self.focus = self.last_pane = side
 
     def ask_host_key(self, problem, trust):
-        self.questions.append((problem, trust))
+        self.questions.append(("Host key", problem.question, "Replace it" if problem.changed else "Trust it", trust))
 
     def bookmark_here(self):
         """Ask for a name and save the open folders. Returns whether it was done."""
@@ -73,10 +75,34 @@ class App(Core):
         return True
 
     def copy_marked(self):
-        if self.copy(self.focus, self.panels[self.focus].targets()):
-            self.tab = QUEUE
-            if not self.queue.enabled:
-                self.status += " F9 starts the queue."
+        side, entries = self.focus, self.panels[self.focus].targets()
+        panel, other = self.panels[side], self.panels[1 - side]
+        folders = self.both_folders(side, entries) if other.location else []
+        others = [entry for entry in entries if entry not in folders]
+        if (others or not folders) and self.copy(side, others):
+            self.show_queue()
+        if not folders:
+            return
+
+        def compared(differences):
+            for difference in differences:
+                if difference.is_complete:
+                    self.complete([difference])
+            lacking = [difference for difference in differences if not difference.is_complete]
+            if lacking:
+                lines = [f"“{posixpath.basename(difference.target.path)}”: {difference.summary}." for difference in lacking[:6]]
+                lines += [f"and {len(lacking) - 6} more"] if len(lacking) > 6 else []
+                self.questions.append((
+                    "Copy what is missing?", "\n".join(["The other side already has:", "", *lines]), "Copy",
+                    lambda: self.complete(lacking) and self.show_queue()))
+
+        panel.marked -= {entry.name for entry in folders}
+        self.compare_folders(panel.location, other.location, folders, compared)
+
+    def show_queue(self):
+        self.tab = QUEUE
+        if not self.queue.enabled:
+            self.status += " F9 starts the queue."
 
     def cancel(self):
         job = self.queue.active
@@ -469,9 +495,9 @@ class App(Core):
             self.background()
             self.ui.window.refresh()
             if self.questions:
-                problem, trust = self.questions.pop(0)
-                if self.ui.confirm("Host key", problem.question, "Replace it" if problem.changed else "Trust it"):
-                    trust()
+                title, text, action, work = self.questions.pop(0)
+                if self.ui.confirm(title, text, action):
+                    work()
                 continue
             key = self.ui.read_key()
             if key is None:

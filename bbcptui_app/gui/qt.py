@@ -2,6 +2,7 @@
 
 import functools
 import html
+import shutil
 import sys
 
 try:
@@ -1093,6 +1094,27 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def set_clipboard(self, text):
         QtWidgets.QApplication.clipboard().setText(text)
+
+    def open_file(self, path):
+        problem = f"Could not open {path}: there is no application for this type of file"
+        if not sys.platform.startswith("linux") or not shutil.which("xdg-open"):
+            if not QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(path)):
+                self.presenter.fail(problem)
+            return
+        # Qt would go through the desktop portal, which can wait on a question
+        # the user never sees. xdg-open asks the desktop directly.
+        process = QtCore.QProcess(self)
+        process.setStandardOutputFile(QtCore.QProcess.nullDevice())
+        process.setStandardErrorFile(QtCore.QProcess.nullDevice())
+
+        def finished(code, _status):
+            if code:
+                self.presenter.fail(problem)
+            process.deleteLater()
+
+        process.finished.connect(finished)
+        process.errorOccurred.connect(lambda error: error == QtCore.QProcess.ProcessError.FailedToStart and finished(1, None))
+        process.start("xdg-open", [path])
 
     def ask(self, title, label, value, action, done, parent=None):
         dialog = QtWidgets.QInputDialog(parent or self)

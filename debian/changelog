@@ -1,3 +1,49 @@
+bbcptui (2.6) forky; urgency=medium
+
+  * Versions come from the names of the commits, and the builds of bbcp carry
+    them, as in 17.12.00.00.0.3-2.6. Packages are only made from a commit.
+  * Update a ~/.bbcp that bbcptui put on a server when this version is newer,
+    and never replace a newer one. Use the newer of ~/.bbcp and a bbcp on the
+    server's PATH.
+  * Check the SHA-256 of ~/.bbcp after uploading it and each time the app
+    connects, against a record in ~/.bbcp.sha256.
+  * Pause copies, and copy only what is missing when a folder is already on
+    the other side.
+  * Open local files with the default application, from the context menu.
+
+ -- Kyle Grablander <kyle.grablander@gmail.com>  Fri, 18 Dec 2026 16:08:00 +0700
+
+bbcptui (2.5+4) forky; urgency=medium
+
+  * Ship the license texts of the Rust version of bbcp, and no longer the
+    NetLogger header of the C++ one.
+
+ -- Kyle Grablander <kyle.grablander@gmail.com>  Thu, 17 Dec 2026 20:55:26 +0700
+
+bbcptui (2.5+3) forky; urgency=medium
+
+  * Use the Rust version of bbcp on this computer too, instead of the original
+    C++ program. Copies are encrypted if the server has it as well, and large
+    files are no longer lost in folders whose path has a space.
+  * Compare folders that the other side has already, and offer to copy only
+    what is missing, smaller, or unfinished there.
+
+ -- Kyle Grablander <kyle.grablander@gmail.com>  Thu, 17 Dec 2026 20:51:32 +0700
+
+bbcptui (2.5+2) forky; urgency=medium
+
+  * Add Pause Transfers to the toolbar and the Transfer menu of the graphical
+    version. It freezes the running copy, which continues from there later.
+
+ -- Kyle Grablander <kyle.grablander@gmail.com>  Thu, 17 Dec 2026 19:51:51 +0700
+
+bbcptui (2.5+1) forky; urgency=medium
+
+  * Make right-click menus in the GTK window large enough for all of their
+    entries, so that they no longer scroll.
+
+ -- Kyle Grablander <kyle.grablander@gmail.com>  Thu, 17 Dec 2026 19:08:02 +0700
+
 bbcptui (2.4+1) forky; urgency=medium
 
   * Clear the selection on a click in the empty space below the files in the

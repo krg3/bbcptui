@@ -180,7 +180,9 @@ class Table(Gtk.ColumnView):
         menu.set_pointing_to(area)
         # The menu must outlive the click on it.
         menu.connect("closed", lambda menu: GLib.idle_add(menu.unparent))
-        menu.popup()
+        # GTK adds the lines between sections when it is idle. Before that, the
+        # menu would get a size without them, and scroll.
+        GLib.idle_add(lambda: menu.popup() and None)
 
 
 def gi_point(x, y):
@@ -1223,6 +1225,20 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def set_clipboard(self, text):
         self.get_clipboard().set(text)
+
+    def open_file(self, path):
+        # As `gio open` does. Gtk.FileLauncher goes through the desktop portal,
+        # which needs GTK 4.10 and can wait on a question the user never sees.
+        context = self.get_display().get_app_launch_context()
+        uri = Gio.File.new_for_path(path).get_uri()
+
+        def opened(_source, result):
+            try:
+                Gio.AppInfo.launch_default_for_uri_finish(result)
+            except GLib.Error as error:
+                self.presenter.fail(f"Could not open {path}: {error.message}")
+
+        Gio.AppInfo.launch_default_for_uri_async(uri, context, None, opened)
 
     def ask(self, title, label, value, action, done, parent=None):
         dialog = Dialog(parent or self, title)

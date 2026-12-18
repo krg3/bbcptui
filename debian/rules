@@ -3,6 +3,13 @@
 %:
 	dh $@
 
+# Otherwise the package would get the original C++ bbcp, without encryption.
+# The package is made from a commit, and has that commit's version.
+override_dh_auto_build:
+	$(MAKE) -s release-check
+	@test "$$(dpkg-parsechangelog -SVersion)" = "$$(cat VERSION)" || \
+		{ echo "debian/changelog has no entry for version $$(cat VERSION) at the top" >&2; exit 1; }
+
 override_dh_auto_install:
 	$(MAKE) install PREFIX=/usr DESTDIR="$(CURDIR)/debian/bbcptui"
 

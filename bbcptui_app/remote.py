@@ -8,10 +8,11 @@ import stat
 import subprocess
 import tempfile
 import threading
+import time
 from contextlib import suppress
 from pathlib import Path
 
-from . import system
+from . import debug, system
 
 SSH_OPTIONS = [
     "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=10",
@@ -246,6 +247,9 @@ class SharedConnections:
                 )
             except subprocess.TimeoutExpired as error:
                 raise OSError(f"{host} did not answer within 30 seconds") from error
+            errors.seek(0)
+            debug.LOG.debug("ssh login to %s with %s: exit %s: %s", host, " ".join(options), result.returncode,
+                            debug.short(errors.read()) or "-")
             if result.returncode:
                 errors.seek(0)
                 text = os.fsdecode(errors.read()).strip()
@@ -312,10 +316,18 @@ class SharedConnections:
 
     def run(self, host, script, stdin=b"", timeout=10):
         """Run a shell script on a server, as subprocess.run would."""
-        return subprocess.run(ssh_command(host, script), input=stdin, capture_output=True, timeout=timeout)
+        started = time.monotonic()
+        try:
+            result = subprocess.run(ssh_command(host, script), input=stdin, capture_output=True, timeout=timeout)
+        except subprocess.SubprocessError as error:
+            debug.command(f"ssh {host}", script, started=started, error=error)
+            raise
+        debug.command(f"ssh {host}", script, result, started)
+        return result
 
     def start(self, host, script, stdin, stdout, stderr):
         """Start a shell script on a server, as a Popen that stdin is fed to."""
+        debug.command(f"ssh {host}", script)
         with tempfile.TemporaryFile() as feed:
             feed.write(stdin)
             feed.seek(0)
@@ -323,6 +335,7 @@ class SharedConnections:
 
     def put(self, host, local, remote, timeout=180):
         """Copy a file to a server with SFTP."""
+        debug.LOG.debug("sftp %s: %s to %s", host, local, remote)
         with tempfile.TemporaryDirectory() as stage:
             # The link gives the file a name that SFTP's batch syntax can take.
             upload = Path(stage) / "upload"
@@ -376,13 +389,17 @@ def run_script(host, script, stdin=b"", timeout=30):
     """Run a shell script on a server, or with sh here when host is blank."""
     if host:
         return CONNECTIONS.run(host, script, stdin, timeout)
-    return subprocess.run(["sh", "-c", script], input=stdin, capture_output=True, timeout=timeout)
+    started = time.monotonic()
+    result = subprocess.run(["sh", "-c", script], input=stdin, capture_output=True, timeout=timeout)
+    debug.command("here", script, result, started)
+    return result
 
 
 def start_script(host, script, stdin, stdout, stderr):
     """Start a shell script on a server, or with sh here, in the background."""
     if host:
         return CONNECTIONS.start(host, script, stdin, stdout, stderr)
+    debug.command("here", script)
     with tempfile.TemporaryFile() as feed:
         feed.write(stdin)
         feed.seek(0)

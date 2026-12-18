@@ -477,6 +477,15 @@ class FakeWindow(Window):
         if self.answer:
             done(self.answer)
 
+    def resolve(self, title, text, conflicts, done):
+        """`answer` is "all", "none", "checked", or None to cancel."""
+        self.asked.append(text)
+        self.conflicts = conflicts
+        if self.answer:
+            for conflict in conflicts:
+                conflict.replace = {"all": True, "none": False}.get(self.answer, conflict.replace)
+            done()
+
 
 class Graphical(Files):
     def setUp(self):
@@ -517,19 +526,6 @@ class Graphical(Files):
         self.window.chosen[1] = [entry for entry in self.main.panels[1].entries if entry.name == "two"]
         self.assertFalse(self.main.enabled("open"))
 
-    def test_existing_files_are_asked_about(self):
-        self.main.transfer(False, 0, self.entries("one"))
-        self.assertEqual((len(self.main.queue.jobs), self.window.asked), (1, []))
-        # Closing the question must not copy anything.
-        self.main.transfer(False, 0, self.entries("two"))
-        self.assertEqual((len(self.main.queue.jobs), len(self.window.asked)), (1, 1))
-        for answer, jobs in (("skip", 1), ("overwrite", 2)):
-            self.window.answer = answer
-            self.main.transfer(False, 0, self.entries("two"))
-            self.assertEqual(len(self.main.queue.jobs), jobs)
-        self.assertEqual([job.overwrite for job in self.main.queue.jobs], [False, True])
-        self.assertFalse(self.main.queue.enabled)
-
     def compared(self):
         end = time.time() + 10
         while self.main.tasks.running:
@@ -537,11 +533,46 @@ class Graphical(Files):
             self.main.tasks.poll()
             time.sleep(.01)
 
-    def test_merging_a_folder_does_not_use_tar(self):
-        self.window.answer = "overwrite"
-        self.main.transfer(False, 0, self.entries("sub"))
+    def send(self, *names, start=False):
+        self.main.transfer(start, 0, self.entries(*names))
         self.compared()
-        self.assertFalse(self.main.queue.jobs[0].stream)
+
+    def test_files_of_another_size_are_asked_about(self):
+        self.send("one")
+        self.assertEqual((len(self.main.queue.jobs), self.window.asked), (1, []))
+        # Cancelling must not copy anything.
+        self.main.queue.jobs.clear()
+        self.send("two")
+        self.assertEqual((len(self.main.queue.jobs), len(self.window.asked)), (0, 1))
+        self.assertEqual([(c.path, c.size, c.existing, c.note) for c in self.window.conflicts],
+                         [("two", 3, 9, "larger at destination")])
+        for answer, jobs in (("none", 0), ("checked", 0), ("all", 1)):
+            self.window.answer = answer
+            self.send("two")
+            self.assertEqual(len(self.main.queue.jobs), jobs)
+        self.assertEqual([job.overwrite for job in self.main.queue.jobs], [True])
+        self.assertFalse(self.main.queue.enabled)
+
+    def test_a_file_of_the_same_size_is_left_alone(self):
+        Path(self.sides[1].path, "one").write_text("eno")
+        self.send("one")
+        self.assertEqual((self.main.queue.jobs, self.window.asked), ([], []))
+
+    def test_the_destination_is_read_anew(self):
+        # The pane does not know yet that the other side has the folder.
+        Path(self.sides[1].path, "new", "in").mkdir(parents=True)
+        Path(self.sides[0].path, "new", "in").mkdir(parents=True)
+        for side, text in ((0, "12345"), (1, "12")):
+            Path(self.sides[side].path, "new", "in", "part").write_text(text)
+        Path(self.sides[0].path, "new", "in", "lost").write_text("1")
+        self.main.panels[0].entries.append(Entry("new", "d", permissions="drwxr-xr-x"))
+        self.window.answer = "checked"
+        self.send("new", start=True)
+        self.assertEqual([(c.path, c.unfinished, c.replace) for c in self.window.conflicts], [("new/in/part", True, True)])
+        [job] = self.main.queue.jobs
+        self.assertEqual((posixpath.relpath(job.directory.path, self.sides[1].path), job.names, job.overwrite, job.stream),
+                         ("new/in", ("lost", "part"), True, False))
+        self.assertTrue(self.main.queue.enabled)
 
     def test_completing_a_folder(self):
         here, there = (Path(side.path, "sub") for side in self.sides)
@@ -557,10 +588,12 @@ class Graphical(Files):
         # What bbcp leaves if it is stopped just before the end.
         (there / "hidden").write_text("12")
         (there / "hidden").chmod(0o200)
-        self.window.answer = "complete"
-        self.main.transfer(True, 0, self.entries("sub", "one"))
-        self.compared()
-        self.assertIn("2 files and 1 folder missing, 2 files smaller or unfinished, 1 file already there", self.window.asked[0])
+        self.window.answer = "checked"
+        self.send("sub", "one", start=True)
+        self.assertEqual({(c.path, c.note, c.replace) for c in self.window.conflicts},
+                         {("sub/hidden", "unfinished", True), ("sub/part", "unfinished", True),
+                          ("sub/larger", "larger at destination", False)})
+        self.assertIn("Also: 3 files and 1 folder to copy, 1 file with the same size, left alone.", self.window.asked[0])
         jobs = {(posixpath.relpath(job.target.path, self.sides[1].path), job.recursive): job for job in self.main.queue.jobs}
         self.assertEqual(set(jobs), {("one", False), ("sub/new", True), ("sub", False), ("sub/both/lost", False)})
         together = jobs["sub", False]
@@ -577,14 +610,11 @@ class Graphical(Files):
     def test_a_complete_folder_needs_nothing(self):
         for side in self.sides:
             Path(side.path, "sub", "same").write_text("same")
-        self.window.choose = lambda title, text, choices, done: self.window.asked.append(dict(choices))
-        self.main.transfer(True, 0, self.entries("sub"))
-        self.compared()
-        self.assertEqual(set(self.window.asked[0]), {"overwrite", "skip"})
-        self.window.confirm = lambda *arguments: self.fail("There is nothing to ask")
+        self.send("sub")
+        self.assertEqual((self.main.queue.jobs, self.window.asked), ([], []))
         self.main.drop(1, [f"{self.sides[0].path}/sub"])
         self.compared()
-        self.assertEqual(self.main.queue.jobs, [])
+        self.assertEqual((self.main.queue.jobs, self.window.asked), ([], []))
 
     def test_comparison_and_synchronized_browsing(self):
         self.main.run("compare")

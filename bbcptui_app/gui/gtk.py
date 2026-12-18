@@ -8,6 +8,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
+from ..panel import format_size  # noqa: E402
 from ..preferences import FieldError  # noqa: E402
 from . import common  # noqa: E402
 from .common import (  # noqa: E402
@@ -458,8 +459,15 @@ class FolderTree(Gtk.ListView):
             # A folder that cannot be listed may still have one that can.
             if child.name not in names and not on_the_way:
                 node.children.remove(at)
+        known = {node.children.get_item(at).name for at in range(node.children.get_n_items())}
+        if not known:
+            # All at once: one by one takes seconds for thousands of folders.
+            base = node.path.rstrip("/")
+            node.children.splice(0, 0, [Node(name, f"{base}/{name}") for name in sorted(names, key=str.casefold)])
+            return
         for name in names:
-            node.child(name)
+            if name not in known:
+                node.child(name)
 
     def visit(self, node):
         presenter = self.main.presenter
@@ -1262,6 +1270,44 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def confirm(self, title, text, action, done):
         return self.choose(title, text, (("yes", action),), lambda _: done())
+
+    def resolve(self, title, text, conflicts, done):
+        dialog = Dialog(self, title, 760, 460)
+        dialog.body.append(Gtk.Label(label=text, xalign=0, wrap=True, max_width_chars=80))
+        grid = Gtk.Grid(row_spacing=2, column_spacing=18)
+        for column, heading in enumerate(("File", "At destination", "At source")):
+            label = Gtk.Label(label=heading, xalign=1 if column else 0)
+            label.add_css_class("heading")
+            grid.attach(label, column, 0, 1, 1)
+        checks = []
+        for row, conflict in enumerate(conflicts, 1):
+            check = Gtk.CheckButton(label=conflict.path, active=conflict.replace, hexpand=True)
+            label = check.get_last_child()
+            if isinstance(label, Gtk.Label):
+                label.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+            check.set_tooltip_text(conflict.path)
+            checks.append(check)
+            grid.attach(check, 0, row, 1, 1)
+            for column, text in enumerate((format_size(conflict.existing), format_size(conflict.size), conflict.note), 1):
+                label = Gtk.Label(label=text, xalign=1 if column < 3 else 0)
+                if column == 3:
+                    label.add_css_class("dim-label")
+                grid.attach(label, column, row, 1, 1)
+        view = scrolled(margins(grid, 4))
+        view.set_vexpand(True)
+        dialog.body.append(view)
+
+        def finish(everything):
+            for check, conflict in zip(checks, conflicts):
+                conflict.replace = check.get_active() if everything is None else everything
+            dialog.answer(done)
+
+        dialog.button("Cancel")
+        dialog.button("Overwrite All", lambda: finish(True))
+        dialog.button("Keep All", lambda: finish(False))
+        dialog.button("Copy", lambda: finish(None), True).set_tooltip_text("Overwrite the checked files, and keep the others")
+        dialog.open()
+        return dialog
 
     def show_text(self, title, text):
         dialog = Dialog(self, title, 720, 460)

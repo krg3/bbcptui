@@ -1,7 +1,6 @@
 """The main window: local files, server files, and transfers."""
 
 import curses
-import posixpath
 import textwrap
 import time
 
@@ -77,27 +76,38 @@ class App(Core):
     def copy_marked(self):
         side, entries = self.focus, self.panels[self.focus].targets()
         panel, other = self.panels[side], self.panels[1 - side]
-        folders = self.both_folders(side, entries) if other.location else []
-        others = [entry for entry in entries if entry not in folders]
-        if (others or not folders) and self.copy(side, others):
-            self.show_queue()
-        if not folders:
+        if not other.location:
+            self.say("Connect to a server first.", "bad")
             return
+        panel.marked -= {entry.name for entry in entries}
+        self.send(panel.location, other.location, entries, self.resolve, lambda added: added and self.show_queue())
 
-        def compared(differences):
-            for difference in differences:
-                if difference.is_complete:
-                    self.complete([difference])
-            lacking = [difference for difference in differences if not difference.is_complete]
-            if lacking:
-                lines = [f"“{posixpath.basename(difference.target.path)}”: {difference.summary}." for difference in lacking[:6]]
-                lines += [f"and {len(lacking) - 6} more"] if len(lacking) > 6 else []
-                self.questions.append((
-                    "Copy what is missing?", "\n".join(["The other side already has:", "", *lines]), "Copy",
-                    lambda: self.complete(lacking) and self.show_queue()))
+    def resolve(self, difference, go_on):
+        """Ask which files that the destination has in another size to overwrite."""
+        self.questions.append(lambda: self.ask_overwrite(difference.conflicts) and go_on())
 
-        panel.marked -= {entry.name for entry in folders}
-        self.compare_folders(panel.location, other.location, folders, compared)
+    def ask_overwrite(self, conflicts):
+        """Let the user check the files to overwrite. False if cancelled."""
+        index = 0
+        while True:
+            items = [(f"[{'x' if conflict.replace else ' '}] {conflict.path}",
+                      f"{format_size(conflict.existing)} there, {format_size(conflict.size)} here, {conflict.note}")
+                     for conflict in conflicts]
+            key, index = self.ui.choose(
+                f"Overwrite which of {count(len(conflicts), 'file')} in another size?", items, index,
+                buttons=(("Space", "Overwrite or keep", " "), ("A", "Overwrite all", "a"), ("K", "Keep all", "k"),
+                         ("Enter", "Copy", "\n")),
+                keys=(" ", "a", "A", "k", "K"))
+            if key == ESC:
+                return False
+            if key == " ":
+                conflicts[index].replace = not conflicts[index].replace
+                index = min(index + 1, len(conflicts) - 1)
+                continue
+            if key in ("a", "A", "k", "K"):
+                for conflict in conflicts:
+                    conflict.replace = key in ("a", "A")
+            return True
 
     def show_queue(self):
         self.tab = QUEUE
@@ -495,7 +505,11 @@ class App(Core):
             self.background()
             self.ui.window.refresh()
             if self.questions:
-                title, text, action, work = self.questions.pop(0)
+                question = self.questions.pop(0)
+                if callable(question):
+                    question()
+                    continue
+                title, text, action, work = question
                 if self.ui.confirm(title, text, action):
                     work()
                 continue

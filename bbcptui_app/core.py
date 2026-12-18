@@ -11,7 +11,7 @@ import shlex
 import time
 from collections import deque
 
-from . import merge
+from . import debug, merge
 from .directory_cache import DirectoryCache
 from .history import Record
 from .panel import Panel, count, format_size
@@ -35,6 +35,8 @@ TRANSFER_OPTIONS = (
     ("streams", STREAM_COUNTS, "Streams", {size: f"Up to {size}" for size in STREAM_COUNTS}, {}),
     ("remote_cache", (True, False), "Folder cache", {True: "On", False: "Off"},
      {True: "Reuse server listings for five minutes", False: "Always ask the server"}),
+    ("debug_log", (False, True), "Debug log", {False: "Off", True: "On"},
+     {False: "Only errors", True: "Also logins, commands, and bbcp output, for finding problems"}),
 )
 
 
@@ -138,6 +140,7 @@ class Core:
         preferences = self.config.preferences
         self.cache.set_enabled(preferences.remote_cache)
         CONNECTIONS.agent = preferences.agent_socket
+        debug.set_enabled(preferences.debug_log)
         if self.speed_limit != limit:
             now = f"Speed limit: {format_speed(self.speed_limit)}." if self.speed_limit else "Speed limit off."
             self.say(now + (" The running transfer keeps its speed." if self.queue.active else ""))
@@ -164,6 +167,8 @@ class Core:
         """Report something. The style is "panel", "good", "bad", or "command"."""
         self.said += 1
         self.messages.append((time.strftime("%H:%M:%S"), text, style))
+        if style == "bad":
+            debug.LOG.warning("Shown: %s", text)
 
     def fail(self, error):
         self.say(str(error) or type(error).__name__, "bad")
@@ -407,85 +412,68 @@ class Core:
 
     # Transfers
 
-    def existing(self, side, entries):
-        """Those of the entries that the other side already has."""
-        present = {entry.name for entry in self.panels[1 - side].everything}
-        return [entry for entry in entries if entry.name in present]
+    def send(self, source, target, entries, resolve, then=lambda added: None):
+        """Queue entries of the folder `source` for the folder `target`.
 
-    def both_folders(self, side, entries):
-        """Those of the entries that are folders on both sides."""
-        there = {entry.name for entry in self.panels[1 - side].everything if entry.kind == "d"}
-        return [entry for entry in entries if entry.kind == "d" and entry.name in there]
+        Both are compared first, with all that is in folders. What is missing
+        is copied, and files of the same size are left alone. `resolve` is
+        called with the difference and a function to go on with, to choose
+        which files of another size to overwrite. `then` gets how many
+        transfers were added.
+        """
+        items = [entry for entry in entries if entry.kind in ("f", "d")]
+        if not items:
+            self.say("Select a file or folder to copy.", "bad")
+            return
 
-    def compare_folders(self, source, target, entries, done):
-        """Find what the copies of folders lack, and call `done` with that."""
-        def is_queued(folder):
-            return any((job.directory if job.names else job.target).is_within(folder)
-                       or job.recursive and folder.is_within(job.target) for job in self.queue.jobs)
+        def is_queued(location):
+            return any((job.directory if job.names else job.target).is_within(location)
+                       or job.recursive and location.is_within(job.target) for job in self.queue.jobs)
 
-        queued = [entry for entry in entries if is_queued(target.child(entry.name))]
+        queued = [entry for entry in items if is_queued(target.child(entry.name))]
         if queued:
             # What these copies will bring is not there yet.
             self.say(f"“{queued[0].name}” is being copied already, or waits in the queue. Try again after that.", "bad")
             return
-        self.say(f"Comparing {f'“{entries[0].name}”' if len(entries) == 1 else count(len(entries), 'folder')} on both sides…")
-        self.tasks.start(
-            lambda: [merge.compare(source.child(entry.name), target.child(entry.name)) for entry in entries],
-            done, self.fail)
 
-    def complete(self, differences):
-        """Queue what the copies of folders lack. Returns how many were added."""
+        def compared(difference):
+            if difference.conflicts:
+                resolve(difference, lambda: then(self.complete(difference)))
+            else:
+                then(self.complete(difference))
+
+        if any(entry.kind == "d" for entry in items):
+            self.say(f"Comparing {f'“{items[0].name}”' if len(items) == 1 else count(len(items), 'item')} with "
+                     f"“{posixpath.basename(target.path.rstrip('/')) or '/'}”…")
+        self.tasks.start(lambda: merge.compare(source, target, items), compared, self.fail)
+
+    def complete(self, difference):
+        """Queue what a difference lists. Returns how many transfers were added."""
         before = len(self.queue.jobs)
-        for difference in differences:
-            for path in difference.folders:
-                parent, _ = posixpath.split(path)
-                self.add(difference.source.child(path), difference.target.child(parent) if parent else difference.target, True)
-            for folder, files in difference.files.items():
-                source, target = ((place.child(folder) if folder else place) for place in (difference.source, difference.target))
-                names, sizes, partial = zip(*files)
-                if len(files) == 1:
-                    self.add(source.child(names[0]), target, size=sizes[0], overwrite=partial[0])
-                else:
-                    self.add(source, target, size=sum(sizes), names=names, sizes=sizes, overwrite=any(partial))
-        for difference in differences:
-            name = posixpath.basename(difference.target.path)
-            self.say(f"“{name}”: {difference.summary}.", "good" if difference.is_complete else "panel")
+        for path in difference.folders:
+            parent, _ = posixpath.split(path)
+            self.add(difference.source.child(path), difference.target.child(parent) if parent else difference.target, True)
+        groups = {}
+        for folder, files in difference.files.items():
+            groups.setdefault(folder, []).extend((name, size, False) for name, size in files)
+        for conflict in difference.conflicts:
+            if conflict.replace:
+                folder, name = posixpath.split(conflict.path)
+                groups.setdefault(folder, []).append((name, conflict.size, True))
+        for folder, files in sorted(groups.items()):
+            source, target = ((place.child(folder) if folder else place) for place in (difference.source, difference.target))
+            names, sizes, replace = zip(*sorted(files))
+            if len(files) == 1:
+                self.add(source.child(names[0]), target, size=sizes[0], overwrite=replace[0])
+            else:
+                # One run of bbcp copies them all, which saves a login for each.
+                self.add(source, target, size=sum(sizes), names=names, sizes=sizes, overwrite=any(replace))
+        name = posixpath.basename(difference.target.path.rstrip("/")) or "/"
+        if difference.found:
+            self.say(f"“{name}” has some already: {difference.summary}.", "good" if difference.is_complete else "panel")
+        elif difference.lacking:
+            self.say(f"Added {difference.lacking} to the queue.")
         return len(self.queue.jobs) - before
-
-    def copy(self, side, entries, overwrite=False):
-        """Queue entries of one pane for the folder in the other.
-
-        Returns how many were added. Existing ones are left out, unless they
-        are to be overwritten.
-        """
-        panel, other = self.panels[side], self.panels[1 - side]
-        if not other.location:
-            self.say("Connect to a server first.", "bad")
-            return 0
-        items = [entry for entry in entries if entry.kind in ("f", "d")]
-        if not items:
-            self.say("Select a file or folder to copy.", "bad")
-            return 0
-        skipped = [] if overwrite else self.existing(side, items)
-        items = [entry for entry in items if entry not in skipped]
-        files = [entry for entry in items if entry.kind == "f"]
-        if len(files) > 1:
-            # One run of bbcp copies them all, which saves a login for each.
-            self.add(panel.location, other.location, size=sum(entry.size for entry in files),
-                     names=tuple(entry.name for entry in files), sizes=tuple(entry.size for entry in files),
-                     overwrite=overwrite)
-        for entry in items:
-            if entry.kind == "d" or len(files) == 1:
-                self.add(panel.location.child(entry.name), other.location, entry.kind == "d",
-                         size=entry.size if entry.kind == "f" else None, overwrite=overwrite)
-        panel.marked -= {entry.name for entry in items}
-        if skipped:
-            names = f"“{skipped[0].name}”" if len(skipped) == 1 else count(len(skipped), "item")
-            self.say(f"Not copied, because the other side already has it: {names}"
-                     + (f". Added {len(items)} to the queue." if items else ""), "bad")
-        else:
-            self.say(f"Added {count(len(items), 'item')} to the queue.")
-        return len(items)
 
     def add(self, source, directory, folder=False, **details):
         preferences = self.config.preferences

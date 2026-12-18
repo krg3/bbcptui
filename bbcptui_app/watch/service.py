@@ -12,7 +12,7 @@ from contextlib import suppress
 from importlib.util import find_spec
 from pathlib import Path
 
-from .. import system
+from .. import debug, system
 from ..remote import command_error
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -124,6 +124,7 @@ def manager():
 def call(*command):
     result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
                             **({"creationflags": subprocess.CREATE_NO_WINDOW} if system.WINDOWS else {}))
+    debug.command("here", " ".join(command), result)
     if result.returncode:
         raise OSError(f"{' '.join(command[:2])}: {command_error(result)}")
 

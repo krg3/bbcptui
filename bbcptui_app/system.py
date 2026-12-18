@@ -55,13 +55,20 @@ def drives():
 
 def stop(process):
     """Pause a program and those it started. Raises ProcessLookupError if it has ended."""
+    _note("Pausing", process)
     if WINDOWS:
         _each(process.pid, "NtSuspendProcess")
     else:
         os.killpg(process.pid, signal.SIGSTOP)
 
 
+def _note(what, process):
+    import logging
+    logging.getLogger("bbcptui").debug("%s process %s", what, process.pid)
+
+
 def resume(process):
+    _note("Resuming", process)
     if WINDOWS:
         _each(process.pid, "NtResumeProcess")
     else:
@@ -70,6 +77,7 @@ def resume(process):
 
 def kill(process):
     """End a program and those it started."""
+    _note("Ending", process)
     if process.pid is None:
         # Not a program here, such as sshlib.RemoteProcess.
         process.kill()

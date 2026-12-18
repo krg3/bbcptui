@@ -2,6 +2,8 @@ import queue
 import threading
 from subprocess import SubprocessError
 
+from .debug import LOG
+
 ERRORS = (OSError, ValueError, SubprocessError)
 
 
@@ -18,6 +20,7 @@ class Tasks:
             try:
                 result, callback = work(), done
             except ERRORS as error:
+                LOG.debug("Task %s failed", getattr(work, "__qualname__", work), exc_info=True)
                 result, callback = error, failed
             self.finished.put((callback, result))
 

@@ -9,7 +9,7 @@ import os
 import signal
 import sys
 
-from .. import system
+from .. import debug, system
 from ..panel import format_size
 from ..preferences import Config, FieldError
 from ..tasks import ERRORS
@@ -51,7 +51,9 @@ def run(arguments):
                if in_background else logging.StreamHandler())
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(message)s", "%Y-%m-%d %H:%M:%S"))
     LOG.addHandler(handler)
-    LOG.setLevel(logging.DEBUG if arguments.verbose else logging.INFO)
+    LOG.setLevel(logging.DEBUG if arguments.verbose or debug.requested() else logging.INFO)
+    # What the app's modules log goes to the same file.
+    debug.setup(enabled=arguments.verbose, handler=handler)
 
     def stop(*_):
         for number in (signal.SIGTERM, signal.SIGINT):

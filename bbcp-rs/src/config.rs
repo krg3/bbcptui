@@ -770,6 +770,14 @@ impl Config {
                 self.dir_create_mode = self.dir_mode;
             }
         }
+        if self.role == Role::Sink && self.append {
+            if let Some(dir) = &self.checkpoint_dir {
+                // Without it, nothing could be continued, and nobody would know.
+                if let Err(error) = sys::make_private_dirs(dir) {
+                    return io_fail(&error, "Config", format_args!("creating restart directory {}", dir.display()));
+                }
+            }
+        }
         if self.role == Role::Sink && self.append && self.checkpoint_dir.is_none() {
             let dir = sys::home_dir().join(".bbcp");
             if let Err(error) = std::fs::create_dir(&dir) {

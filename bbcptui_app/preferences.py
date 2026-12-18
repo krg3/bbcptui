@@ -163,6 +163,8 @@ class Preferences:
     limit_speed: bool = False
     # Bytes per second, kept while the limit is off.
     speed_limit: int = 10 << 20
+    # See debug.py.
+    debug_log: bool = False
 
     def __post_init__(self):
         if self.agent_socket and (not self.agent_socket.startswith(("/", "~")) or not self.agent_socket.isprintable()):
@@ -239,6 +241,7 @@ class Config:
                 agent_socket=parser.get("preferences", "agent_socket", fallback="").strip(),
                 limit_speed=parser.getboolean("preferences", "limit_speed", fallback=False),
                 speed_limit=parser.getint("preferences", "speed_limit", fallback=Preferences.speed_limit),
+                debug_log=parser.getboolean("preferences", "debug_log", fallback=False),
             )
         except (KeyError, ValueError, configparser.Error) as error:
             self.load_error(error)
@@ -267,6 +270,7 @@ class Config:
             "agent_socket": preferences.agent_socket,
             "limit_speed": str(preferences.limit_speed).lower(),
             "speed_limit": str(preferences.speed_limit),
+            "debug_log": str(preferences.debug_log).lower(),
         }
         for index, server in enumerate(preferences.servers, 1):
             parser[f"server {index}"] = server.form

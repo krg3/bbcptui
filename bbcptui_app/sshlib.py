@@ -21,6 +21,9 @@ from pathlib import Path
 
 import paramiko
 
+from . import debug
+from .debug import LOG
+
 SSH_FOLDER = Path.home() / ".ssh"
 KNOWN_HOSTS = SSH_FOLDER / "known_hosts"
 # The keys OpenSSH tries when none is chosen, in its order.
@@ -135,6 +138,7 @@ def connect(login, port=None, key=None, timeout=CONNECT_SECONDS):
     """Log in to a server with keys, as ssh would, and return the transport.
     Raises HostKeyProblem for an unknown or changed key, and OSError for anything else."""
     found = settings(login, port, key)
+    LOG.debug("Connecting to %s: %s", login, found)
     keys = [load_key(path) for path in found["keys"] if path.is_file() or found["only"]]
     if not found["only"]:
         for name_of_key in DEFAULT_KEYS:
@@ -142,13 +146,23 @@ def connect(login, port=None, key=None, timeout=CONNECT_SECONDS):
             if path.is_file() and path not in found["keys"]:
                 with suppress(OSError):
                     keys.append(load_key(path))
-        with suppress(paramiko.SSHException, OSError):
-            keys = list(paramiko.Agent().get_keys()) + keys
+        try:
+            agent = list(paramiko.Agent().get_keys())
+            keys = agent + keys
+            LOG.debug("The SSH agent has %d key(s)", len(agent))
+        except (paramiko.SSHException, OSError) as error:
+            LOG.debug("No SSH agent: %r", error)
+    started = time.monotonic()
     transport = handshake(login, found, timeout)
+    LOG.debug("Connected to %s:%s in %.2fs, host key %s", found["hostname"], found["port"], time.monotonic() - started,
+              fingerprint(transport.get_remote_server_key()))
     for offered in keys:
-        with suppress(paramiko.AuthenticationException, paramiko.SSHException):
+        try:
             transport.auth_publickey(found["user"], offered)
+        except (paramiko.AuthenticationException, paramiko.SSHException) as error:
+            LOG.debug("Key %s refused for %s: %r", fingerprint(offered), found["user"], error)
         if transport.is_authenticated():
+            LOG.debug("Logged in as %s with key %s", found["user"], fingerprint(offered))
             break
     if not transport.is_authenticated():
         transport.close()
@@ -287,6 +301,7 @@ class PythonConnections:
             if client and self.hosts.get(host) == settings_now and client.is_active():
                 return
             if client:
+                LOG.debug("Connecting to %s again: %s", host, "settings changed" if client.is_active() else "connection lost")
                 client.close()
             self.clients[host] = connect(host, *settings_now)
             self.hosts[host] = settings_now
@@ -297,19 +312,28 @@ class PythonConnections:
 
     def run(self, host, script, stdin=b"", timeout=10):
         """Run a shell script on a server, as subprocess.run would."""
+        started = time.monotonic()
         try:
             channel = self.channel(host)
             channel.exec_command("sh -c " + shlex.quote(script))
             stdout, stderr = Sink(), Sink()
             code = collect(channel, stdin, stdout, stderr, None if timeout is None else time.monotonic() + timeout)
         except (paramiko.SSHException, EOFError) as error:
+            debug.command(f"ssh {host}", script, started=started, error=error)
             raise OSError(f"SSH to {host} failed: {error or type(error).__name__}") from error
-        return Result(["ssh", host], code, stdout.value(), stderr.value())
+        except (OSError, subprocess.SubprocessError) as error:
+            debug.command(f"ssh {host}", script, started=started, error=error)
+            raise
+        result = Result(["ssh", host], code, stdout.value(), stderr.value())
+        debug.command(f"ssh {host}", script, result, started)
+        return result
 
     def start(self, host, script, stdin, stdout, stderr):
+        debug.command(f"ssh {host}", script)
         return RemoteProcess(self, host, script, stdin, stdout, stderr)
 
     def put(self, host, local, remote, timeout=180):
+        LOG.debug("sftp %s: %s to %s", host, local, remote)
         self.open(host)
         try:
             with paramiko.SFTPClient.from_transport(self.clients[host]) as sftp:
@@ -353,6 +377,7 @@ def forget_host(path, name):
 def install_key(login, port, public_key, password):
     """Add a public key to a server's authorized_keys, logging in with a password once."""
     found = settings(login, port)
+    LOG.debug("Putting a key on %s: %s", login, found)
     transport = handshake(login, found, CONNECT_SECONDS)
     try:
         try:

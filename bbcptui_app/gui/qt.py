@@ -13,6 +13,7 @@ except ImportError:
     from PyQt6 import QtCore, QtGui, QtSvg, QtWidgets
 
 from .. import system
+from ..panel import format_size
 from ..preferences import FieldError
 from ..remote import HostKeyProblem
 from . import common
@@ -243,7 +244,7 @@ class FolderTree(QtWidgets.QTreeWidget):
         return common.Location(path, self.login or "")
 
     def node(self, parent, name, path):
-        item = QtWidgets.QTreeWidgetItem(parent, [name])
+        item = QtWidgets.QTreeWidgetItem([name]) if parent is None else QtWidgets.QTreeWidgetItem(parent, [name])
         item.setData(0, PATH, path)
         item.setIcon(0, icon("folder"))
         # Until it is opened, nobody knows whether anything is inside.
@@ -296,9 +297,9 @@ class FolderTree(QtWidgets.QTreeWidget):
                 # A folder that cannot be listed may still have one that can.
                 if name not in names and not on_the_way:
                     item.removeChild(child)
-            for name in names:
-                if name not in known:
-                    self.child(item, name)
+            # All at once: one by one takes seconds for thousands of folders.
+            base = item.data(0, PATH).rstrip("/")
+            item.addChildren([self.node(None, name, f"{base}/{name}") for name in names if name not in known])
             item.sortChildren(0, Qt.SortOrder.AscendingOrder)
             policy = item.ChildIndicatorPolicy
             item.setChildIndicatorPolicy(policy.ShowIndicator if item.childCount() else policy.DontShowIndicator)
@@ -677,6 +678,69 @@ class Settings(QtWidgets.QDialog):
             self.problem.setText(str(error))
         else:
             super().accept()
+
+
+class Conflicts(QtWidgets.QDialog):
+    """Files that the destination has in another size, each with a check to overwrite it."""
+
+    def __init__(self, window, title, text, conflicts):
+        super().__init__(window)
+        self.conflicts = conflicts
+        self.setWindowTitle(title)
+        self.resize(760, 460)
+        label = QtWidgets.QLabel(text)
+        label.setWordWrap(True)
+        self.list = QtWidgets.QTreeWidget()
+        self.list.setHeaderLabels(["File", "At destination", "At source", ""])
+        self.list.setRootIsDecorated(False)
+        self.list.setUniformRowHeights(True)
+        Item = Qt.ItemFlag
+        for conflict in conflicts:
+            item = QtWidgets.QTreeWidgetItem([
+                conflict.path, format_size(conflict.existing), format_size(conflict.size),
+                conflict.note])
+            item.setFlags(Item.ItemIsEnabled | Item.ItemIsSelectable | Item.ItemIsUserCheckable)
+            item.setCheckState(0, Qt.CheckState.Checked if conflict.replace else Qt.CheckState.Unchecked)
+            for column in (1, 2):
+                item.setTextAlignment(column, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.list.addTopLevelItem(item)
+        header = self.list.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        for column in (1, 2, 3):
+            header.setSectionResizeMode(column, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        # Space checks or unchecks every selected file.
+        self.list.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.list.installEventFilter(self)
+        buttons = QtWidgets.QDialogButtonBox()
+        Role = QtWidgets.QDialogButtonBox.ButtonRole
+        buttons.addButton("Overwrite All", Role.AcceptRole).clicked.connect(lambda: self.finish(True))
+        buttons.addButton("Keep All", Role.AcceptRole).clicked.connect(lambda: self.finish(False))
+        go = buttons.addButton("Copy", Role.AcceptRole)
+        go.clicked.connect(lambda: self.finish(None))
+        go.setToolTip("Overwrite the checked files, and keep the others")
+        go.setDefault(True)
+        buttons.addButton(QtWidgets.QDialogButtonBox.StandardButton.Cancel).clicked.connect(self.reject)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.addWidget(label)
+        layout.addWidget(self.list, 1)
+        layout.addWidget(buttons)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QtCore.QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Space:
+            items = self.list.selectedItems()
+            if items:
+                state = Qt.CheckState.Unchecked if items[0].checkState(0) == Qt.CheckState.Checked else Qt.CheckState.Checked
+                for item in items:
+                    item.setCheckState(0, state)
+                return True
+        return super().eventFilter(watched, event)
+
+    def finish(self, everything):
+        for at, conflict in enumerate(self.conflicts):
+            checked = self.list.topLevelItem(at).checkState(0) == Qt.CheckState.Checked
+            conflict.replace = checked if everything is None else everything
+        self.accept()
 
 
 class Form(QtWidgets.QDialog):
@@ -1313,6 +1377,10 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def confirm(self, title, text, action, done):
         self.choose(title, text, (("yes", action),), lambda _: done())
+
+    def resolve(self, title, text, conflicts, done):
+        if Conflicts(self, title, text, conflicts).exec():
+            done()
 
     def show_text(self, title, text):
         dialog = QtWidgets.QDialog(self)

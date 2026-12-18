@@ -5,7 +5,7 @@ import signal
 import sys
 from pathlib import Path
 
-from . import system
+from . import debug, system
 from .history import History
 from .preferences import Config
 from .remote import CONNECTIONS
@@ -34,7 +34,10 @@ def main():
     parser.add_argument("--no-remote-install", action="store_true",
                         help="check for bbcp on servers without installing it")
     parser.add_argument("--bbcp", help="path or command name for the bbcp executable")
+    parser.add_argument("--debug", action="store_true",
+                        help="log logins, commands, and bbcp output to debug.log in the state folder")
     args = parser.parse_args()
+    debug.setup(enabled=args.debug)
     if args.gui and args.left == "." and (os.getcwd() == "/" or system.WINDOWS):
         # Programs opened from a desktop start in a folder nobody chose.
         args.left = str(Path.home())
@@ -56,6 +59,8 @@ def main():
         parser.error("bbcp executable not found. Run make or provide --bbcp.")
     settings = Path.home() / ".config" / "bbcptui"
     config = Config(settings / "bbcptui.conf")
+    debug.set_enabled(config.preferences.debug_log)
+    debug.LOG.debug("bbcp is %s", binary)
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
     history = History(state / "bbcptui" / "history.jsonl")
     queue = TransferQueue(os.path.abspath(binary), allow_remote_install=not args.no_remote_install)

@@ -12,8 +12,10 @@ when it connects.
 import os
 import sys
 import threading
+import time
 
-from . import sshlib
+from . import debug, sshlib
+from .debug import LOG
 
 USAGE = "usage: bbcptui-ssh [-p port] [-i key] [-l user] [-oOption=value] host command..."
 
@@ -55,8 +57,14 @@ def parse(arguments):
 
 
 def main(arguments=None):
+    if debug.requested():
+        # Several run at once, so they share a file that is not rotated.
+        debug.setup("ssh.log", rotate=False)
+    arguments = sys.argv[1:] if arguments is None else arguments
+    LOG.debug("bbcptui-ssh %s", " ".join(arguments))
+    started = time.monotonic()
     try:
-        host, port, key, command = parse(sys.argv[1:] if arguments is None else arguments)
+        host, port, key, command = parse(arguments)
     except ValueError as error:
         print(error, file=sys.stderr)
         return 255
@@ -68,8 +76,10 @@ def main(arguments=None):
         else:
             channel.invoke_shell()
     except OSError as error:
+        LOG.warning("bbcptui-ssh to %s failed: %r", host, error)
         print(f"bbcptui-ssh: {error}", file=sys.stderr)
         return 255
+    LOG.debug("Running on %s after %.2fs: %s", host, time.monotonic() - started, command)
 
     def feed():
         source = sys.stdin.buffer
@@ -111,6 +121,7 @@ def main(arguments=None):
         pass
     reader.join(5)
     status = channel.recv_exit_status()
+    LOG.debug("Exit %s after %.2fs: %s", status, time.monotonic() - started, command)
     transport.close()
     return status if 0 <= status < 256 else 255
 

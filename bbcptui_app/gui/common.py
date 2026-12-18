@@ -12,7 +12,7 @@ import time
 import unicodedata
 from dataclasses import dataclass, replace
 
-from .. import system
+from .. import debug, system
 from ..core import (
     LOCAL, REMOTE, TEXT_OPTIONS, TRANSFER_OPTIONS, Core, format_speed, format_time, reason, time_left,
 )
@@ -77,6 +77,7 @@ ACTIONS = {
     "delete": Action("Delete", "Del", "delete"),
     "rename": Action("Rename…", "F2", "rename"),
     "permissions": Action("File Permissions…", icon="permissions"),
+    "debug_log": Action("Show Debug Log Folder", icon="log"),
     "about": Action("About bbcp", icon="info"),
 }
 # None is a separator. The window adds the bookmarks to their menu.
@@ -89,7 +90,7 @@ MENUS = (
     # Windows has no ssh-keygen that people would know, so the app makes keys there.
     ("Server", ("disconnect", "reconnect", None, "update_server", *((None, "ssh_keys") if system.WINDOWS else ()))),
     ("Bookmarks", ("add_bookmark", "manage_bookmarks")),
-    ("Help", ("about",)),
+    ("Help", ("debug_log", None, "about")),
 )
 TOOLBAR = ("sites", None, "show_log", "show_local_tree", "show_remote_tree", "show_queue", None,
            "refresh", "process", "pause", "cancel", "limit", "disconnect", "reconnect", None, "filter", "compare", "sync")
@@ -165,6 +166,9 @@ class Window:
     def ask(self, title, label, value, action, done): ...
     def confirm(self, title, text, action, done): ...
     def choose(self, title, text, choices, done): ...
+    # Lists files of another size with a check for each that is to be
+    # overwritten, which sets their `replace`. Calls `done` unless cancelled.
+    def resolve(self, title, text, conflicts, done): ...
     def show_text(self, title, text): ...
     def open_sites(self, draft): ...
     def open_settings(self): ...
@@ -616,73 +620,34 @@ class Presenter(Core):
         self.transfer(False)
 
     def transfer(self, start, side=None, entries=None):
-        """Queue the selection, after asking about files that exist already."""
+        """Queue the selection, after comparing it with what the other side has."""
         side = self.side if side is None else side
         entries = entries if entries is not None else [
             entry for entry in self.window.selected(side) if entry.name != ".."]
-        if not self.panels[1 - side].location:
+        panel, other = self.panels[side], self.panels[1 - side]
+        if not other.location:
             self.say("Connect to a server first.", "bad")
             return
+        panel.marked -= {entry.name for entry in entries}
+        self.send(panel.location, other.location, entries, self.resolve, lambda added: self.added(added, start))
 
-        source, target = self.panels[side].location, self.panels[1 - side].location
+    def added(self, number, start):
+        if number and start:
+            self.queue.enabled = True
 
-        def add(overwrite):
-            if self.copy(side, entries, overwrite) and start:
-                self.queue.enabled = True
-
-        existing = self.existing(side, entries)
-        if not existing:
-            add(False)
-            return
-        folders = self.both_folders(side, existing)
-        if folders:
-            def compared(differences):
-                if (self.panels[side].location, self.panels[1 - side].location) != (source, target):
-                    self.say("Nothing was copied, because another folder was opened during the comparison.", "bad")
-                    return
-                self.ask_to_complete(side, entries, existing, differences, start, add)
-
-            self.compare_folders(source, target, folders, compared)
-            return
-        names = "\n".join(entry.name for entry in existing[:8]) + (
-            f"\nand {len(existing) - 8} more" if len(existing) > 8 else "")
-        self.window.choose(
-            "Target already exists",
-            f"The target folder already has {count(len(existing), 'item')} with the same name:\n\n{names}\n\n"
-            "Overwriting replaces files. It merges folders and replaces the files that both have.",
-            (("overwrite", "Overwrite"), ("skip", "Skip")),
-            self.guard(lambda choice: add(choice == "overwrite")),
-        )
-
-    @staticmethod
-    def describe_differences(differences):
-        lines = [f"“{posixpath.basename(difference.target.path)}”: {difference.summary}." for difference in differences[:8]]
-        return lines + ([f"and {len(differences) - 8} more"] if len(differences) > 8 else [])
-
-    def ask_to_complete(self, side, entries, existing, differences, start, add):
-        """Ask what to do with folders that the other side has, at least in part."""
-        def answered(choice):
-            if choice != "complete":
-                add(choice == "overwrite")
-                return
-            fresh = [entry for entry in entries if entry not in existing]
-            added = self.copy(side, fresh) if fresh else 0
-            if self.complete(differences) + added and start:
-                self.queue.enabled = True
-
-        lines = self.describe_differences(differences)
-        files = len(existing) - len(differences)
-        if files:
-            lines.append(f"{count(files, 'other item')} with the same name.")
-        lacking = not all(difference.is_complete for difference in differences)
-        text = "The target folder already has:\n\n" + "\n".join(lines) + "\n\n"
-        if lacking:
-            text += "“Copy Missing” adds what is missing and replaces files that are smaller there or unfinished. "
-        self.window.choose(
-            "Target already exists", text + "“Overwrite” copies everything again.",
-            ((("complete", "Copy Missing"),) if lacking else ()) + (("overwrite", "Overwrite"), ("skip", "Skip")),
-            self.guard(answered),
-        )
+    def resolve(self, difference, go_on):
+        """Ask which files that the destination has in another size to overwrite."""
+        conflicts = difference.conflicts
+        name = posixpath.basename(difference.target.path.rstrip("/")) or "/"
+        text = (f"“{name}” already has {count(len(conflicts), 'file')} in another size, or unfinished. "
+                "Check the ones to overwrite. The others are kept as they are.")
+        if any(conflict.unfinished for conflict in conflicts):
+            text += " Files that a stopped copy left are checked already."
+        others = [part for part in (difference.lacking and f"{difference.lacking} to copy",
+                                    difference.same and f"{count(difference.same, 'file')} with the same size, left alone") if part]
+        if others:
+            text += f"\n\nAlso: {', '.join(others)}."
+        self.window.resolve("Files of another size", text, conflicts, self.guard(go_on))
 
     def drop(self, side, paths):
         """Copy files that were dropped on a pane from another program."""
@@ -694,40 +659,12 @@ class Presenter(Core):
         for path in paths:
             path = os.path.abspath(path)
             by_folder.setdefault(os.path.dirname(path), set()).add(os.path.basename(path))
-        here = {entry.name: entry.kind for entry in self.panels[side].everything}
-
-        def compared(differences):
-            lacking = [difference for difference in differences if not difference.is_complete]
-            if not lacking:
-                self.complete(differences)
-                return
-
-            def add():
-                self.queue.enabled = bool(self.complete(lacking)) or self.queue.enabled
-
-            self.window.confirm(
-                "Target already exists",
-                "The target folder already has:\n\n" + "\n".join(self.describe_differences(lacking))
-                + "\n\nCopy what is missing, and replace files that are smaller there or unfinished?",
-                "Copy Missing", self.guard(add))
-
         for folder, names in by_folder.items():
-            location = Location(folder)
+            location = Location(system.local_path(folder))
             if location == target:
                 continue
-            entries = location.list_entries()
-            folders = [entry for entry in entries if entry.name in names and entry.kind == here.get(entry.name) == "d"]
-            if folders:
-                self.compare_folders(location, target, folders, compared)
-            for entry in entries:
-                if entry.name not in names or entry.kind not in ("f", "d") or entry in folders:
-                    continue
-                if entry.name in here:
-                    self.say(f"Not copied, because the other side already has it: “{entry.name}”", "bad")
-                    continue
-                self.add(location.child(entry.name), target, entry.kind == "d",
-                         size=entry.size if entry.kind == "f" else None)
-        self.queue.enabled = self.queue.has_work
+            entries = [entry for entry in location.list_entries() if entry.name in names]
+            self.send(location, target, entries, self.resolve, lambda added: self.added(added, True))
 
     def do_process(self):
         self.set_running(not self.queue.enabled)
@@ -880,6 +817,13 @@ class Presenter(Core):
             if texts[name].strip() != self.settings_text(name):
                 changes.update(parse(texts[name]))
         self.apply_settings(changes)
+
+    def do_debug_log(self):
+        folder = debug.folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        state = "on" if debug.enabled() else "off: turn it on in Settings for more than errors"
+        self.say(f"The debug log is {folder / 'debug.log'}. Debug logging is {state}.")
+        self.window.open_file(str(folder))
 
     def do_about(self):
         self.window.show_text("About bbcp", ABOUT)

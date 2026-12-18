@@ -190,6 +190,9 @@ fn resume(config: &Config, fs: Fs, item: &mut Pending, present: i64) -> Res<bool
     let shown = item.path.display().to_string();
     let saved = item.signature.as_ref().and_then(|signature| fs::read(signature).ok());
     let reason = match saved {
+        // -f replaces a file that no earlier try of this copy left a record
+        // of, also if it has the same size.
+        None if config.force => return Ok(true),
         None if present == item.entry.size => {
             say("Xfr_Done", format_args!("File {shown} appears to have already been copied; copy skipped."));
             finalize(config, fs, item);

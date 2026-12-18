@@ -1,3 +1,21 @@
+bbcptui (2.8) forky; urgency=medium
+
+  * A version for Windows 10 and later (x64), with an installer: the graphical
+    program only, with SSH in Python, a maker for SSH keys that also puts
+    them on a server, and the watcher run by Task Scheduler.
+  * Compare the selection with the destination before copying, with all that
+    is in folders. Copy what is missing, leave files of the same size alone,
+    and list files of another size or unfinished ones, to overwrite all,
+    keep all, or choose one by one.
+  * A long pause, or a connection lost during one, no longer fails a copy.
+    bbcp starts again on resume and continues where it stopped.
+  * Open folders with thousands of folders in them at once, instead of after
+    seconds. Owner names of server files are looked up once each.
+  * A debug log, in Settings, for finding problems. Help shows its folder.
+  * make remote-bbcp builds in Docker if rustup or zig is missing.
+
+ -- Kyle Grablander <kyle.grablander@gmail.com>  Fri, 18 Dec 2026 23:02:03 +0700
+
 bbcptui (2.6+3) forky; urgency=medium
 
   * Show an icon for the kind of each file in the lists: text, documents,

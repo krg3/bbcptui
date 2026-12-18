@@ -2,8 +2,9 @@
 
 use std::fs::File;
 use std::io;
+use std::path::Path;
 #[cfg(unix)]
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[cfg(unix)]
 use std::collections::HashMap;
@@ -21,6 +22,15 @@ use crate::msg::{io_fail, Res};
 
 #[cfg(windows)]
 pub use windows::*;
+
+/// Make a directory and those above it, for this user alone where that can be said.
+pub fn make_private_dirs(dir: &Path) -> io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
 
 #[cfg(unix)]
 fn check(result: libc::c_int) -> io::Result<()> {

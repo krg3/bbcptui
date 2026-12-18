@@ -1,4 +1,5 @@
 import base64
+import logging
 import os
 import posixpath
 import re
@@ -11,7 +12,7 @@ import time
 from contextlib import suppress
 from dataclasses import dataclass, field
 
-from . import system
+from . import debug, system
 from .remote import RemoteBBCP, bbcp_ssh, command_error, run_script, start_script
 
 HOST = re.compile(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -240,21 +241,24 @@ class Location:
     def list_entries(self):
         if self.host:
             # %Y is the type that a link leads to.
+            # Numbers for owners: find looks names up for every file, which
+            # takes long on servers that ask a directory service.
             command = (
                 f"find {shlex.quote(self.path)}/ -mindepth 1 -maxdepth 1 "
-                r"-printf '%y\0%Y\0%s\0%T@\0%M\0%u %g\0%f\0'"
+                r"-printf '%y\0%Y\0%s\0%T@\0%M\0%U\0%G\0%f\0'"
             )
-            output = run_script(self.host, command, timeout=30)
+            output = run_script(self.host, command, timeout=LISTING_TIMEOUT)
             if output.returncode:
                 raise OSError(os.fsdecode(output.stderr).strip() or "SSH directory listing failed")
             fields = output.stdout.split(b"\0")
-            if fields[-1] or (len(fields) - 1) % 7:
+            if fields[-1] or (len(fields) - 1) % 8:
                 raise OSError("Unexpected output from remote find")
+            records = [fields[i:i + 8] for i in range(0, len(fields) - 1, 8)]
+            users, groups = owner_names(self.host, {record[5] for record in records}, {record[6] for record in records})
             return [
-                Entry(os.fsdecode(fields[i + 6]), os.fsdecode(fields[i]), int(fields[i + 2]),
-                      float(fields[i + 3]), fields[i + 1] == b"d",
-                      os.fsdecode(fields[i + 4]), os.fsdecode(fields[i + 5]))
-                for i in range(0, len(fields) - 1, 7)
+                Entry(os.fsdecode(name), os.fsdecode(kind), int(size), float(modified), leads_to == b"d",
+                      os.fsdecode(mode), f"{users.get(user, os.fsdecode(user))} {groups.get(group, os.fsdecode(group))}")
+                for kind, leads_to, size, modified, mode, user, group, name in records
             ]
 
         entries = []
@@ -270,6 +274,40 @@ class Location:
                 except FileNotFoundError:
                     continue
         return entries
+
+
+# A listing of a large folder on a slow disk can take a while.
+LISTING_TIMEOUT = 120
+# The names of user and group numbers on each server, as far as they are known.
+OWNERS = {}
+
+
+def owner_names(host, users, groups):
+    """Names for the user and group numbers of a server, looked up once each."""
+    known_users, known_groups = OWNERS.setdefault(host, ({}, {}))
+    unknown = [(b"passwd", number) for number in users - known_users.keys()]
+    unknown += [(b"group", number) for number in groups - known_groups.keys()]
+    if unknown:
+        for number in (number for _, number in unknown):
+            if not number.isdigit():
+                raise OSError("Unexpected output from remote find")
+        script = "; ".join(f"getent {kind.decode()} {' '.join(n.decode() for k, n in unknown if k == kind)}"
+                           for kind in (b"passwd", b"group") if any(k == kind for k, _ in unknown))
+        try:
+            # getent fails for numbers without a name, and is missing on macOS.
+            lines = run_script(host, script + "; true", timeout=LISTING_TIMEOUT).stdout.splitlines()
+        except (OSError, subprocess.SubprocessError):
+            lines = []
+        names = {}
+        for line in lines:
+            parts = line.split(b":")
+            if len(parts) >= 3 and parts[2].isdigit():
+                names.setdefault((parts[2], len(parts) == 4), os.fsdecode(parts[0]))
+        for kind, number in unknown:
+            # A group line has 4 fields, a passwd line 7.
+            is_group = kind == b"group"
+            (known_groups if is_group else known_users)[number] = names.get((number, is_group), os.fsdecode(number))
+    return known_users, known_groups
 
 
 @dataclass(frozen=True)
@@ -317,6 +355,8 @@ class DirectoryProgress(RateReader):
     # completion line per copied file.
     total_line = re.compile(rb"^bbcp: Copying (\d+) files?(?: and \d+ links?)? in ")
     completion_line = re.compile(rb"^File .+ created; (\d+) bytes at .*B/s")
+    # A copy that continues finishes a file that arrived before it stopped.
+    finalized_line = re.compile(rb"^File .+ copy appears to have completed; finalizing")
 
     def __init__(self):
         self.position = 0
@@ -359,6 +399,8 @@ class DirectoryProgress(RateReader):
                 self.completed_bytes += int(match[1])
                 if self.per_file:
                     self.current = self.percent = None
+            elif self.finalized_line.match(line):
+                self.completed += 1
 
     @property
     def current_size(self):
@@ -460,6 +502,19 @@ class Transfer:
     resume: str = ""
     # When bbcp was done. `ended` is later if the copy is compared afterwards.
     copied: float = 0
+    # How often bbcp was started again to continue after a pause.
+    restarts: int = 0
+
+    @property
+    def restart_folder(self):
+        """Where the receiving bbcp notes what it has of each file, so that a
+        copy that stopped can continue. Streams cannot. The watcher chooses its own."""
+        if self.resume:
+            return self.resume
+        if self.phase == "tar":
+            return ""
+        # On a server, relative to the home folder, where bbcp starts.
+        return RESTART_FOLDER if self.directory.host else system.local_path(str(local_restart_folder()))
 
     @property
     def expected(self):
@@ -548,8 +603,8 @@ class Transfer:
             args.extend(["-E", CHECKSUM])
         if self.overwrite:
             args.append("-f")
-        if self.resume:
-            args.extend(["-a", self.resume])
+        if self.restart_folder:
+            args.extend(["-a", self.restart_folder])
         if self.speed_limit:
             args.extend(["-x", str(self.speed_limit)])
         for option, host in (("-S", self.source.host), ("-T", self.target.host)):
@@ -662,6 +717,17 @@ class Transfer:
 # a minute without a sign of life, and firewalls forget idle connections.
 PULSE_INTERVAL = 20
 PULSE = 0.3
+# A longer pause ends bbcp, which starts again on resume and continues where it
+# stopped. So does a copy that failed while paused or soon after it went on,
+# since its connections were probably lost meanwhile.
+PAUSE_HOLD = 60
+AFTER_PAUSE = 30
+MOST_RESTARTS = 3
+RESTART_FOLDER = ".bbcp-restart"
+
+
+def local_restart_folder():
+    return debug.folder() / "restart"
 
 
 class Background:
@@ -791,6 +857,10 @@ class TransferQueue:
         self.paused = None
         # Whether the paused copy runs for a moment, and when that changes.
         self.pulsing, self.pulse = False, 0
+        # bbcp was ended to continue after the pause, or is being ended for it.
+        self.parked = self.parking = False
+        # When the last pause ended, and the copy that was running then.
+        self.resumed = (0, None)
 
     def pause(self):
         """Freeze the running copy where it is, and start no others."""
@@ -806,6 +876,11 @@ class TransferQueue:
             # The pause does not count for the duration and the average speed.
             self.active.started += time.time() - self.paused
         self.paused = None
+        self.resumed = (time.monotonic(), self.active)
+        if self.parked:
+            self.parked = False
+            self.restart(self.active)
+            return
         self.signal(system.resume)
 
     def signal(self, action):
@@ -820,7 +895,14 @@ class TransferQueue:
         return True
 
     def keep_alive(self):
-        """Let a paused copy run for a moment from time to time."""
+        """Let a paused copy run for a moment from time to time, and end it
+        after a while. It continues on resume."""
+        job = self.active
+        if (not self.parking and job and job.restart_folder and time.time() - self.paused >= PAUSE_HOLD
+                and self.signal(system.kill)):
+            self.parking = True
+            debug.LOG.debug("%s: ended for the long pause", job.label)
+            return
         if time.monotonic() >= self.pulse:
             self.pulsing = not self.pulsing
             self.pulse = time.monotonic() + (PULSE if self.pulsing else PULSE_INTERVAL)
@@ -859,6 +941,9 @@ class TransferQueue:
         self.latest_output = (job, job.output)
 
     def finish(self, job, state, message=""):
+        level = logging.WARNING if state in ("Failed", "Verify failed") else logging.DEBUG
+        debug.LOG.log(level, "%s: %s in %.1fs\n%s", job.label, state, time.time() - job.started,
+                      debug.short("\n".join(part for part in (job.earlier_output, job.output_body, message) if part)))
         job.state = state
         if message:
             job.earlier_output = "\n".join(part for part in (job.earlier_output, job.output_body, message) if part)
@@ -909,6 +994,9 @@ class TransferQueue:
                 if (job.recursive or job.names) and job.phase != "large":
                     job.files = self.directory_progress.completed
 
+            if finished and self.may_continue(job):
+                self.park(job, output)
+                return
             if finished is not None:
                 job.copied = time.time()
                 job.state = "Done" if finished == 0 else self.stop_state or "Failed"
@@ -970,6 +1058,7 @@ class TransferQueue:
         job.started, job.fraction, job.speed = time.time(), None, 0
         job.output = job.progress = job.earlier_output = job.output_body = ""
         job.large_files = ()
+        job.restarts = 0
         self.stop_state = None
         if not job.stream:
             self.start(job, "")
@@ -987,7 +1076,39 @@ class TransferQueue:
         job.state = "Scanning"
         self.publish(job, "Listing files for the bbcp handoff…")
 
-    def start(self, job, phase):
+    def may_continue(self, job):
+        """Whether a copy that ended with an error is to start again, since a
+        pause is the likely reason."""
+        if self.stop_state or not job.restart_folder or job.restarts >= MOST_RESTARTS:
+            return False
+        when, paused_job = self.resumed
+        recently = paused_job is job and time.monotonic() - when < AFTER_PAUSE
+        return self.parking or self.paused is not None or recently
+
+    def park(self, job, output):
+        """Note that bbcp ended, to continue it on resume, or at once if that was already."""
+        debug.LOG.debug("%s: bbcp ended, continuing it %s\n%s", job.label,
+                        "after the pause" if self.paused is not None else "now", debug.short(output))
+        self.log.close()
+        self.process = self.log = None
+        self.parking = False
+        job.restarts += 1
+        note = ("Paused for a while, so bbcp stopped. It continues where it was when you resume."
+                if self.paused is not None else "bbcp stopped during the pause, likely because its connection was lost. "
+                   "Continuing where it was…")
+        job.earlier_output = "\n".join(part for part in (job.earlier_output, note) if part)
+        job.output_body = ""
+        if self.paused is not None:
+            self.parked = True
+            self.publish(job)
+            return
+        self.restart(job)
+
+    def restart(self, job):
+        """Start bbcp again for the phase it was in, keeping the progress so far."""
+        self.start(job, job.phase, again=True)
+
+    def start(self, job, phase, again=False):
         job.phase = phase
         log = LogFile()
         try:
@@ -995,8 +1116,12 @@ class TransferQueue:
                 job.write_large_file_list()
             job.speed_limit = self.speed_limit()
             command = job.command(self.binary, self.remote)
+            debug.LOG.debug("Starting %s (%s): %s", job.label, phase or "copy", subprocess.list2cmdline(command)
+                            if system.WINDOWS else shlex.join(command))
             self.on_command(command)
             receiver = self.remote.executable(job.directory.host) if job.directory.host else self.binary
+            if job.restart_folder and not job.directory.host:
+                os.makedirs(job.restart_folder, exist_ok=True)
             self.process = subprocess.Popen(
                 command, stdin=subprocess.DEVNULL, stdout=log.writer, stderr=subprocess.STDOUT, **system.POPEN,
             )
@@ -1007,7 +1132,10 @@ class TransferQueue:
             return
         self.log, self.active = log, job
         self.receiving_binary = receiver
-        if phase == "tar":
+        if again and self.directory_progress is not None:
+            # The new bbcp skips the files that are there, without a line for them.
+            self.directory_progress.position, self.directory_progress.partial_line = 0, b""
+        elif phase == "tar":
             self.directory_progress = StreamProgress()
         else:
             self.directory_progress = DirectoryProgress()
@@ -1017,6 +1145,10 @@ class TransferQueue:
         self.publish(job)
 
     def cancel(self, state="Cancelled"):
+        if self.parked and self.active:
+            self.parked = False
+            self.finish(self.active, state)
+            return
         for name in ("verification", "scan"):
             task = getattr(self, name)
             if task:
@@ -1024,7 +1156,9 @@ class TransferQueue:
                 setattr(self, name, None)
                 self.finish(self.active, state)
                 return
-        if self.signal(system.kill):
+        if self.process:
+            # Also if bbcp just ended for a pause, so that it does not continue.
+            self.signal(system.kill)
             self.stop_state = state
 
     def close(self):

@@ -202,7 +202,7 @@ The version comes from the names of the commits: a commit named `2.6` is version
 
 `make remote-bbcp` and the packages are only made from a commit, since uncommitted changes have no version. The packages also check that the builds of bbcp are from that commit, and the Debian package that `debian/changelog` has an entry for the version. When you make a release, name the commit with the new version and add that entry in the same commit.
 
-`make sign` writes `dist/SHA256SUMS` with the SHA-256 of every file in `dist`, and signs it with your GPG key as `dist/SHA256SUMS.asc`. Others can check the files with `gpg --verify SHA256SUMS.asc && sha256sum -c SHA256SUMS`, once they have your public key.
+`make sign` signs the packages of the current version in `dist`. It writes their SHA-256 to `dist/bbcptui-<version>.sha256` and signs that as `bbcptui-<version>.sha256.asc`, with the key in `keys/private`. That key has no passphrase and is not in git, so keep a copy of it somewhere safe: anyone with it can sign as you. Its public half is `keys/public/bbcptui-signing-key.asc`. To check the packages, import that and run `gpg --verify bbcptui-<version>.sha256.asc && sha256sum -c bbcptui-<version>.sha256`.
 
 ## Linux packages
 

@@ -77,6 +77,9 @@ test "$("%{buildroot}%{_prefix}/lib/%{name}/bbcp" -#)" = 17.12.00.00.0.3-%{versi
 %doc %{_docdir}/%{name}/README.md
 
 %changelog
+* Fri Dec 18 2026 Kyle Grablander <kyle.grablander@gmail.com> - 2.6+1-1
+- Sign the packages. The public key is in keys/public.
+
 * Fri Dec 18 2026 Kyle Grablander <kyle.grablander@gmail.com> - 2.6-1
 - Take the version from the commit, and carry it in the builds of bbcp.
 - Update bbcp on servers when this version is newer, and check its SHA-256.

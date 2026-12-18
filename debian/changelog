@@ -1,3 +1,10 @@
+bbcptui (2.6+1) forky; urgency=medium
+
+  * Sign the packages with the key in keys/private. The public key is in
+    keys/public.
+
+ -- Kyle Grablander <kyle.grablander@gmail.com>  Fri, 18 Dec 2026 17:05:00 +0700
+
 bbcptui (2.6) forky; urgency=medium
 
   * Versions come from the names of the commits, and the builds of bbcp carry

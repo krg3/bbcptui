@@ -99,10 +99,22 @@ rpm-source: release-check
 		-czf "dist/bbcptui-$$version.tar.gz" VERSION $(PACKAGED) && \
 	sed "s/@VERSION@/$$version/" packaging/rpm/bbcptui.spec > dist/bbcptui.spec
 
-# dist/SHA256SUMS, signed with your GPG key as dist/SHA256SUMS.asc. Check
-# them with: gpg --verify SHA256SUMS.asc && sha256sum -c SHA256SUMS
+# Signs the packages of this version in dist, with the key in keys/private if
+# there is one, else your own. dist/bbcptui-<version>.sha256 has their SHA-256,
+# and bbcptui-<version>.sha256.asc is its signature. The Debian package is
+# copied to dist from the folder above, where dpkg-buildpackage puts it. To check
+# them, with the public key from keys/public:
+#   gpg --import bbcptui-signing-key.asc
+#   gpg --verify bbcptui-<version>.sha256.asc && sha256sum -c bbcptui-<version>.sha256
+GPG = gpg $(if $(wildcard keys/private),--homedir "$(CURDIR)/keys/private")
+
 .PHONY: sign
 sign:
-	cd dist && find . -maxdepth 1 -type f ! -name 'SHA256SUMS*' -printf '%f\n' | sort | \
-		xargs -r -d '\n' sha256sum -- > SHA256SUMS && gpg --armor --detach-sign --yes SHA256SUMS
-	@echo "Signed dist/SHA256SUMS"
+	@version=$$(packaging/version.sh) && install -d dist && \
+	for deb in ../bbcptui_$${version}_*.deb; do [ ! -f "$$deb" ] || cp -n "$$deb" dist/; done; \
+	cd dist && set -- $$(ls -d bbcptui-$${version}-* bbcptui-$${version}.tar.gz bbcptui_$${version}_* 2>/dev/null | grep -v '\.sha256'); \
+	[ $$# -gt 0 ] || { echo "dist has no packages of version $$version" >&2; exit 1; }; \
+	sha256sum -- "$$@" > "bbcptui-$$version.sha256" && \
+	$(GPG) --batch --yes --armor --detach-sign "bbcptui-$$version.sha256" && \
+	$(GPG) --verify "bbcptui-$$version.sha256.asc" "bbcptui-$$version.sha256" 2>/dev/null && \
+	echo "Signed $$# files of version $$version in dist/bbcptui-$$version.sha256"

@@ -4,7 +4,8 @@
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::ffi::OsStrExt;
+use crate::plat::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 use std::process::{ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
@@ -83,8 +84,8 @@ fn expand(config: &Config, command: &[u8], operand: &Operand, ipv4: bool) -> Vec
     // ssh takes IPv6 addresses without brackets.
     let host = operand.host.clone().unwrap_or_else(|| b"localhost".to_vec());
     let host = host.strip_prefix(b"[").and_then(|host| host.strip_suffix(b"]")).unwrap_or(&host).to_vec();
-    for word in words(command) {
-        match word {
+    for word in crate::plat::command_words(command) {
+        match word.as_slice() {
             b"%I" => if let Some(identity) = &config.identity {
                 argv.extend([b"-i".to_vec(), identity.clone()]);
             },
@@ -93,7 +94,7 @@ fn expand(config: &Config, command: &[u8], operand: &Operand, ipv4: bool) -> Vec
             b"%4" => if ipv4 {
                 argv.push(b"-4".to_vec());
             },
-            _ => argv.push(word.to_vec()),
+            _ => argv.push(word),
         }
     }
     argv
@@ -119,6 +120,7 @@ impl Agent {
         debug!("running {}", show(&argv.join(&b' ')));
 
         let mut command = Command::new(OsStr::from_bytes(&argv[0]));
+        crate::plat::quiet(&mut command);
         command.args(argv[1..].iter().map(|arg| OsStr::from_bytes(arg)));
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         if log.is_some() {
@@ -304,7 +306,11 @@ fn read_totals(mut output: impl BufRead, host: &str, reports: &mut Reports, mut 
 fn exit_code(agent: &Agent, status: io::Result<ExitStatus>, stopped: bool) -> i32 {
     match status {
         Ok(status) => status.code().unwrap_or_else(|| {
-            if let Some(signal) = status.signal().filter(|_| !stopped) {
+            #[cfg(unix)]
+            let signal = status.signal();
+            #[cfg(windows)]
+            let signal: Option<i32> = None;
+            if let Some(signal) = signal.filter(|_| !stopped) {
                 say("Waitpid", format_args!("Copy process {} was killed via signal {signal}", agent.pid));
             }
             255

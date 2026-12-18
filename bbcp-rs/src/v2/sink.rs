@@ -7,8 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::net::Shutdown;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use crate::plat::{self, OsStrExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Sender};
@@ -451,7 +450,7 @@ impl Sink {
             say("Sink", format_args!("Creating {}", slot.item.path.display()));
         }
         let mut options = OpenOptions::new();
-        options.write(true).mode(0o600);
+        plat::create_mode(options.write(true), 0o600);
         if slot.part != slot.item.path && progress.extents.total() == 0 {
             // Fails if two names are the same to this filesystem.
             options.create_new(true);
@@ -482,7 +481,7 @@ impl Sink {
             let file = file.clone();
             progress.writers += 1;
             drop(progress);
-            let result = file.write_all_at(&data, start);
+            let result = plat::write_all_at(&file, &data, start);
             drop(file);
             progress = slot.progress.lock().unwrap();
             progress.writers -= 1;

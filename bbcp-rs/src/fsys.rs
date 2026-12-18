@@ -3,8 +3,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, Metadata};
 use std::io;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use crate::plat::{self, OsStrExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -37,20 +36,21 @@ pub struct Info {
 impl Info {
     pub fn new(data: &Metadata) -> Info {
         let kind = data.file_type();
+        let ((atime, atime_ns), (mtime, mtime_ns)) = plat::times(data);
         Info {
             kind: if kind.is_file() { b'f' }
                 else if kind.is_dir() { b'd' }
                 else if kind.is_symlink() { b'l' }
-                else if kind.is_fifo() { b'p' }
+                else if plat::is_fifo(kind) { b'p' }
                 else { b'?' },
-            fileid: ((data.dev() << 32) | data.ino()) as i64,
-            mode: data.mode() & 0o7777,
-            size: data.size() as i64,
-            atime: data.atime(),
-            mtime: data.mtime(),
-            atime_ns: data.atime_nsec() as u32,
-            mtime_ns: data.mtime_nsec() as u32,
-            group: sys::group_name(data.gid()),
+            fileid: plat::file_id(data),
+            mode: plat::mode(data),
+            size: data.len() as i64,
+            atime,
+            mtime,
+            atime_ns,
+            mtime_ns,
+            group: plat::group(data).map_or_else(|| b"users".to_vec(), sys::group_name),
         }
     }
 
@@ -96,7 +96,7 @@ impl Fs {
             return Ok(());
         }
         fs::create_dir(path)?;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        plat::set_mode(path, mode)
     }
 
     pub fn remove(self, path: &Path) -> io::Result<()> {
@@ -104,7 +104,7 @@ impl Fs {
     }
 
     pub fn set_mode(self, path: &Path, mode: u32) -> io::Result<()> {
-        if self == Fs::Unix { fs::set_permissions(path, fs::Permissions::from_mode(mode)) } else { Ok(()) }
+        if self == Fs::Unix { plat::set_mode(path, mode) } else { Ok(()) }
     }
 
     /// Check that the filesystem holding `path` can take this much more.

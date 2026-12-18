@@ -12,6 +12,7 @@ import time
 import unicodedata
 from dataclasses import dataclass, replace
 
+from .. import system
 from ..core import (
     LOCAL, REMOTE, TEXT_OPTIONS, TRANSFER_OPTIONS, Core, format_speed, format_time, reason, time_left,
 )
@@ -66,6 +67,7 @@ ACTIONS = {
     "disconnect": Action("Disconnect", "Ctrl+D", "disconnect"),
     "reconnect": Action("Reconnect", "Ctrl+R", "reconnect"),
     "update_server": Action("Update bbcp on Server…", icon="update_server"),
+    "ssh_keys": Action("SSH Keys…", icon="keys"),
     "add_bookmark": Action("Add Bookmark…", "Ctrl+B", "add_bookmark"),
     "manage_bookmarks": Action("Manage Bookmarks…", icon="bookmark"),
     "open": Action("Open", icon="open"),
@@ -84,7 +86,8 @@ MENUS = (
     ("View", ("refresh", None, "show_quickconnect", "show_log", "show_local_tree", "show_remote_tree", "show_queue",
               None, "filter", "compare", "sync", "hidden")),
     ("Transfer", ("transfer", "enqueue", None, "process", "pause", "cancel", None, "limit", "set_limit", None, "watch")),
-    ("Server", ("disconnect", "reconnect", None, "update_server")),
+    # Windows has no ssh-keygen that people would know, so the app makes keys there.
+    ("Server", ("disconnect", "reconnect", None, "update_server", *((None, "ssh_keys") if system.WINDOWS else ()))),
     ("Bookmarks", ("add_bookmark", "manage_bookmarks")),
     ("Help", ("about",)),
 )
@@ -137,6 +140,13 @@ have a passphrase with ssh-add first. Passwords are not supported, and a server 
 from a terminal first. File contents are encrypted if both sides have protocol 2. The message log warns if a copy is not.
 
 The terminal version has the same sites, bookmarks, history, and settings. Start it with “bbcptui”."""
+if system.WINDOWS:
+    ABOUT = """bbcp copies files over several connections at once.
+
+Log in with an SSH key. If you have none, choose Server > SSH Keys… to create one, and to put it on a server with your \
+password for it. A site can have a private key of its own. Otherwise the keys in .ssh in your user folder are used, and \
+those of an SSH agent. If a server is new, or its host key has changed, you see its fingerprint and decide. File \
+contents are encrypted if both sides have protocol 2. The message log warns if a copy is not."""
 
 
 class Window:
@@ -502,7 +512,7 @@ class Presenter(Core):
     def visit(self, side, name):
         """Open a folder by name, or `..`, and follow on the other side."""
         panel, other = self.panels[side], self.panels[1 - side]
-        if name == ".." and panel.location.path == "/":
+        if name == ".." and panel.location.is_top:
             return
         self.browse(side, panel.location.child(name), panel.parent[1] if name == ".." else None)
         if self.syncing and other.location:
@@ -838,6 +848,9 @@ class Presenter(Core):
     def do_settings(self):
         self.window.open_settings()
 
+    def do_ssh_keys(self):
+        self.window.open_keys(self.config.preferences.servers)
+
     def do_watch(self):
         self.window.open_watch(Control(self.config.preferences.servers))
 
@@ -884,8 +897,10 @@ class Presenter(Core):
 
 def parents(path):
     """The folders from the root to a path, for opening a tree at it."""
-    names = [name for name in path.split("/") if name]
-    return ["/" + posixpath.join(*names[:at]) if at else "/" for at in range(len(names) + 1)]
+    # Windows drives, such as C:/, are roots too.
+    root = path[:3] if system.DRIVE_PATH.match(path) else "/"
+    names = [name for name in path[len(root):].split("/") if name]
+    return [root + "/".join(names[:at]) for at in range(len(names) + 1)]
 
 
 class TypeAhead:
@@ -922,5 +937,5 @@ def key_folder(path):
 
 def short_path(path):
     """Use ~ for the home folder, so that settings work on other computers."""
-    home = os.path.expanduser("~")
+    home, path = system.local_path(os.path.expanduser("~")), system.local_path(path)
     return f"~{path[len(home):]}" if path.startswith(f"{home}/") else path

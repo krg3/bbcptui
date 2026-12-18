@@ -2,7 +2,9 @@
 
 import functools
 import html
+import os
 import shutil
+import socket
 import sys
 
 try:
@@ -10,7 +12,9 @@ try:
 except ImportError:
     from PyQt6 import QtCore, QtGui, QtSvg, QtWidgets
 
+from .. import system
 from ..preferences import FieldError
+from ..remote import HostKeyProblem
 from . import common
 from .common import ACTIONS, COLUMNS, LOCAL, LOG_STYLES, QUEUE_COLUMNS, QUEUED, REMOTE, STATUS, TEXT_OPTIONS, TITLE, TRANSFER_OPTIONS, Presenter
 from .icons import svg
@@ -263,9 +267,13 @@ class FolderTree(QtWidgets.QTreeWidget):
         if self.login != location.host or not self.topLevelItemCount():
             self.clear()
             self.login = location.host
-            self.node(self, "/", "/")
-        item = self.topLevelItem(0)
-        for path in common.parents(location.path)[1:]:
+            for root in system.drives() if system.WINDOWS and not location.host else ["/"]:
+                self.node(self, root, root)
+        chain = common.parents(location.path)
+        tops = [self.topLevelItem(at) for at in range(self.topLevelItemCount())]
+        # A drive that appeared later, such as a USB stick.
+        item = next((top for top in tops if top.data(0, PATH) == chain[0]), None) or self.node(self, chain[0], chain[0])
+        for path in chain[1:]:
             item = self.child(item, path.rsplit("/", 1)[1])
             item.parent().setExpanded(True)
         names = [entry.name for entry in self.main.presenter.panels[self.side].everything if entry.is_directory]
@@ -755,6 +763,168 @@ class Form(QtWidgets.QDialog):
             super().accept()
 
 
+class SshKeys(QtWidgets.QDialog):
+    """Makes an SSH key and puts it on servers, for people who never used ssh-keygen."""
+
+    def __init__(self, window, servers):
+        from .. import sshlib
+
+        super().__init__(window)
+        self.main, self.sshlib = window, sshlib
+        self.path = sshlib.SSH_FOLDER / "id_ed25519"
+        self.setWindowTitle("SSH Keys")
+        self.resize(660, 500)
+        intro = QtWidgets.QLabel(
+            "A key lets bbcptui log in to servers without a password. Create one here, then put it on each server "
+            "once, with your password for that server.")
+        intro.setWordWrap(True)
+
+        mine = QtWidgets.QGroupBox("Your key")
+        self.where = QtWidgets.QLabel()
+        self.where.setWordWrap(True)
+        self.where.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.public = QtWidgets.QPlainTextEdit(readOnly=True)
+        self.public.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont))
+        self.public.setMaximumHeight(90)
+        self.create_button = QtWidgets.QPushButton("Create Key")
+        self.copy_button = QtWidgets.QPushButton("Copy Public Key")
+        folder = QtWidgets.QPushButton("Open Folder")
+        for button, work in ((self.create_button, self.create), (self.copy_button, self.copy), (folder, self.open_folder)):
+            button.setAutoDefault(False)
+            button.clicked.connect(work)
+        row = QtWidgets.QHBoxLayout()
+        for button in (self.create_button, self.copy_button):
+            row.addWidget(button)
+        row.addStretch(1)
+        row.addWidget(folder)
+        note = QtWidgets.QLabel("The public key may be given to anyone, such as the administrator of a server. "
+                                "The private key, the file without .pub, stays on this computer.")
+        note.setWordWrap(True)
+        layout = QtWidgets.QVBoxLayout(mine)
+        for widget in (self.where, self.public):
+            layout.addWidget(widget)
+        layout.addLayout(row)
+        layout.addWidget(note)
+
+        server_box = QtWidgets.QGroupBox("Put your key on a server")
+        self.server = QtWidgets.QComboBox(editable=True)
+        for site in servers:
+            self.server.addItem(f"{site.name} ({site.address})", (site.login, site.port))
+        self.server.lineEdit().setPlaceholderText("user@host, or user@host:port")
+        self.server.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
+        self.server.setCurrentIndex(0 if servers else -1)
+        self.password = QtWidgets.QLineEdit(echoMode=QtWidgets.QLineEdit.EchoMode.Password)
+        self.password.setPlaceholderText("Used once, and not saved")
+        self.install_button = QtWidgets.QPushButton("Put Key on Server")
+        self.install_button.setAutoDefault(False)
+        self.install_button.clicked.connect(self.install)
+        self.password.returnPressed.connect(self.install)
+        form = QtWidgets.QFormLayout(server_box)
+        form.setFieldGrowthPolicy(form.FieldGrowthPolicy.ExpandingFieldsGrow)
+        form.addRow("Server", self.server)
+        form.addRow("Password", self.password)
+        form.addRow("", self.install_button)
+
+        self.status = QtWidgets.QLabel()
+        self.status.setWordWrap(True)
+        self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Close)
+        box.rejected.connect(self.reject)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.addWidget(intro)
+        layout.addWidget(mine)
+        layout.addWidget(server_box)
+        layout.addWidget(self.status)
+        layout.addStretch(1)
+        layout.addWidget(box)
+        self.refresh()
+
+    def say(self, text, good=True):
+        self.status.setStyleSheet("color: #3fa34d" if good else "color: #d64541")
+        self.status.setText(text)
+
+    def line(self):
+        try:
+            return self.sshlib.public_line(self.path) if self.path.exists() else ""
+        except OSError as error:
+            self.say(str(error), False)
+            return ""
+
+    def refresh(self):
+        line = self.line()
+        self.where.setText(f"Private key: {self.path}\nPublic key: {self.path}.pub" if line
+                           else "You have no key yet. Create one, and bbcptui uses it from then on.")
+        self.public.setPlainText(line)
+        self.public.setVisible(bool(line))
+        self.create_button.setVisible(not self.path.exists())
+        self.copy_button.setEnabled(bool(line))
+        self.install_button.setEnabled(bool(line))
+
+    def create(self):
+        comment = f"{os.environ.get('USERNAME') or os.environ.get('USER', '')}@{socket.gethostname()}".strip("@")
+        try:
+            self.sshlib.new_key(self.path, comment)
+        except OSError as error:
+            self.say(f"Could not create the key: {error}", False)
+            return
+        self.refresh()
+        self.say("Created your key. Now put it on your servers.")
+
+    def copy(self):
+        QtWidgets.QApplication.clipboard().setText(self.public.toPlainText())
+        self.say("Copied the public key.")
+
+    def open_folder(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(self.path.parent)))
+
+    def target(self):
+        """The login and port that were chosen or typed."""
+        index = self.server.currentIndex()
+        if index >= 0 and self.server.currentText() == self.server.itemText(index):
+            return self.server.itemData(index)
+        text = self.server.currentText().strip()
+        login, colon, port = text.rpartition(":")
+        if not colon or not port.isdigit():
+            login, port = text, None
+        return login, int(port) if port else None
+
+    def install(self):
+        login, port = self.target()
+        if "@" not in login or not login.split("@")[-1]:
+            self.say("Enter the server as user@host, such as kim@files.example.com.", False)
+            return
+        if not self.password.text():
+            self.say(f"Enter your password for {login}.", False)
+            return
+        line, password = self.public.toPlainText(), self.password.text()
+        self.install_button.setEnabled(False)
+        self.say(f"Connecting to {login}…")
+
+        def done(_):
+            self.password.clear()
+            self.install_button.setEnabled(True)
+            self.say(f"Your key is on {login} now. bbcptui logs in there without a password from now on.")
+
+        def failed(error):
+            self.install_button.setEnabled(True)
+            if isinstance(error, HostKeyProblem):
+                self.say("")
+                self.main.presenter.ask_host_key(error, lambda: self.trusted(error))
+            else:
+                self.say(str(error), False)
+
+        self.main.presenter.tasks.start(lambda: self.sshlib.install_key(login, port, line, password), done, failed)
+
+    def trusted(self, problem):
+        try:
+            problem.trust()
+        except OSError as error:
+            self.say(f"Could not save the host key: {error}", False)
+            return
+        self.install()
+
+
 class WatchedFolders(QtWidgets.QDialog):
     def __init__(self, window, control):
         super().__init__(window)
@@ -1166,6 +1336,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def open_watch(self, control):
         WatchedFolders(self, control).exec()
+
+    def open_keys(self, servers):
+        SshKeys(self, servers).exec()
 
     def later(self, work):
         QtCore.QTimer.singleShot(0, work)

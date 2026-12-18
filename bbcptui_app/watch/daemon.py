@@ -25,10 +25,11 @@ from types import SimpleNamespace
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
+from .. import system
 from ..core import reason
 from ..panel import count, format_size
 from ..preferences import Config, Preferences, Server
-from ..remote import CONNECTIONS, HostKeyProblem, command_error, ssh_command
+from ..remote import CONNECTIONS, HostKeyProblem, command_error
 from ..tasks import ERRORS, Tasks
 from ..transfers import Location, Transfer, TransferQueue
 from . import mail, services
@@ -66,6 +67,10 @@ def backoff(tries):
 
 def is_network(path):
     """Whether a folder is on a drive that others can change unnoticed."""
+    if system.WINDOWS:
+        with suppress(OSError):
+            return system.is_network_drive(path)
+        return False
     mounts = {}
     with suppress(OSError, subprocess.SubprocessError):
         if os.path.exists("/proc/mounts"):
@@ -86,6 +91,8 @@ def is_network(path):
 
 def being_written(paths):
     """The files that some program has open for writing, as far as we may know."""
+    if system.WINDOWS:
+        return system.being_written(paths)
     numbers = {}
     for path in paths:
         with suppress(OSError):
@@ -201,7 +208,7 @@ class Handler(FileSystemEventHandler):
         if event.event_type not in CHANGES:
             return
         for path in {event.src_path, event.dest_path or event.src_path}:
-            path = os.fsdecode(path)
+            path = system.local_path(os.fsdecode(path))
             if not event.is_directory:
                 closed = event.event_type == "closed"
                 self.folder.changes.add((os.path.dirname(path), False))
@@ -217,7 +224,7 @@ class Folder:
 
     def __init__(self, daemon, watch):
         self.daemon, self.watch = daemon, watch
-        self.root = os.path.realpath(watch.path)
+        self.root = system.local_path(os.path.realpath(watch.path))
         # Added to by the threads that get the reports.
         self.changes, self.closed = set(), set()
         self.waiting = {}
@@ -280,7 +287,11 @@ class Folder:
                 changes.add(self.changes.pop())
             for path, deep in sorted(changes):
                 # Reports can have another form of a name than the folder.
-                below = os.path.relpath(path, self.root)
+                try:
+                    below = system.local_path(os.path.relpath(path, self.root))
+                except ValueError:
+                    # Windows: on another drive.
+                    below = ".."
                 if below == ".." or below.startswith("../"):
                     self.next_scan = 0
                     break
@@ -331,7 +342,7 @@ class Folder:
         while stack:
             here = stack.pop()
             try:
-                entries = list(os.scandir(os.path.join(self.root, here)))
+                entries = list(os.scandir(posixpath.join(self.root, here)))
             except FileNotFoundError:
                 continue
             except OSError as error:
@@ -370,7 +381,7 @@ class Folder:
                 # The program ended just before it deleted this.
                 self.delete([path], {path: now_is})
             return
-        closed = os.path.join(self.root, path) in self.closed
+        closed = posixpath.join(self.root, path) in self.closed
         file = self.waiting.get(path)
         if file is None or file.signature != now_is:
             # The clock of a network drive can be ahead.
@@ -378,7 +389,7 @@ class Folder:
             file = self.waiting[path] = Candidate(now_is, changed + self.watch.wait)
             self.daemon.store.solved(self.watch.key, [path])
         if closed:
-            self.closed.discard(os.path.join(self.root, path))
+            self.closed.discard(posixpath.join(self.root, path))
             # Some programs write a file in several goes.
             if not file.tries and not file.problem:
                 file.due = min(file.due, now + 2)
@@ -398,7 +409,7 @@ class Folder:
         for _, path in due:
             file, (here, name) = self.waiting[path], posixpath.split(path)
             try:
-                details = os.lstat(os.path.join(self.root, path))
+                details = os.lstat(posixpath.join(self.root, path))
             except FileNotFoundError:
                 del self.waiting[path]
                 continue
@@ -417,7 +428,7 @@ class Folder:
                 break
         if not chosen:
             return None
-        paths = {name: os.path.join(self.root, below, name) for name in chosen}
+        paths = {name: posixpath.join(self.root, below, name) for name in chosen}
         busy = being_written(list(paths.values()))
         for name, path in paths.items():
             if path in busy:
@@ -428,7 +439,7 @@ class Folder:
         """Delete files that arrived, if nobody changed them since."""
         gone = []
         for path in paths:
-            full = os.path.join(self.root, path)
+            full = posixpath.join(self.root, path)
             try:
                 if signature(os.lstat(full)) == signatures[path]:
                     os.unlink(full)
@@ -447,7 +458,7 @@ class Folder:
             # This stops at the first folder that has something in it.
             while below:
                 try:
-                    os.rmdir(os.path.join(self.root, below))
+                    os.rmdir(posixpath.join(self.root, below))
                 except OSError:
                     break
                 below = posixpath.dirname(below)
@@ -455,8 +466,7 @@ class Folder:
 
 def run(host, script, names=(), timeout=60):
     """Run a script on a server that reads names, one per line."""
-    result = subprocess.run(ssh_command(host, script), input=b"".join(os.fsencode(name) + b"\n" for name in names),
-                            capture_output=True, timeout=timeout)
+    result = CONNECTIONS.run(host, script, b"".join(os.fsencode(name) + b"\n" for name in names), timeout)
     if result.returncode:
         raise OSError(command_error(result))
     return [os.fsdecode(line) for line in result.stdout.splitlines()]
@@ -603,6 +613,13 @@ class Daemon:
         path = self.state / "watch.bbcp"
         with suppress(OSError, ValueError, subprocess.SubprocessError):
             number = int(path.read_text())
+            if system.WINDOWS:
+                # Windows does not show others the command lines, only the program.
+                if system.program_of(number) == system.local_path(self.binary):
+                    LOG.info("Stopped a copy that was left over")
+                    system.kill(SimpleNamespace(pid=number, kill=lambda: None))
+                path.unlink(missing_ok=True)
+                return
             command = subprocess.run(["ps", "-o", "command=", "-p", str(number)], capture_output=True, text=True,
                                      timeout=10).stdout
             # Another program can have the number by now.
@@ -723,7 +740,7 @@ done""", names)
         run(login, f"umask 077; {clean}mkdir -p -- {shlex.quote(batch.stage)}")
         full = batch.move or self.apps.verify == "Full"
         job = batch.job = Transfer(
-            Location(os.path.join(batch.folder.root, batch.below).rstrip("/")), Location(batch.stage, login), False,
+            Location(posixpath.join(batch.folder.root, batch.below).rstrip("/")), Location(batch.stage, login), False,
             names=tuple(batch.files), sizes=tuple(file.size for file in batch.files.values()),
             size=sum(file.size for file in batch.files.values()), compress=self.apps.compression,
             verify="Full" if full else "In transit", streams=self.apps.streams, overwrite=not alone, resume=batch.stage if alone else "",
@@ -740,7 +757,7 @@ done""", names)
         """Whether the server has the same file already. Reads both completely."""
         there = run(batch.folder.watch.login, f"sha256sum < {shlex.quote(posixpath.join(batch.target, batch.path(name)))}",
                     timeout=86400)
-        here = local_hash(os.path.join(batch.folder.root, batch.path(name)))
+        here = local_hash(posixpath.join(batch.folder.root, batch.path(name)))
         return bool(there) and there[0].split()[0] == here
 
     def hold(self, batch, name, message):
@@ -820,7 +837,7 @@ done""", names)
         watch, login = batch.folder.watch, batch.folder.watch.login
         ready = []
         for name, file in list(batch.files.items()):
-            path = os.path.join(batch.folder.root, batch.path(name))
+            path = posixpath.join(batch.folder.root, batch.path(name))
             try:
                 unchanged = signature(os.lstat(path)) == file.signature
             except OSError:

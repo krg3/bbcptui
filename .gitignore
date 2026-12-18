@@ -14,3 +14,4 @@ __pycache__/
 /debian/debhelper-build-stamp
 /VERSION
 /keys/private/
+/build/

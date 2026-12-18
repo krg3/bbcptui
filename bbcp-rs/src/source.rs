@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
+use crate::plat::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -236,7 +236,8 @@ fn list_directory(
             b'd' => {
                 let mut above = is_link.then_some(current);
                 while let Some(at) = above {
-                    if dirs[at].identity == info.fileid {
+                    // Windows gives no file numbers, so it cannot tell loops apart.
+                    if info.fileid != 0 && dirs[at].identity == info.fileid {
                         return fail(2, "Extend", format_args!("symlink loop detected indexing {}", path.display()));
                     }
                     above = dirs[at].parent;

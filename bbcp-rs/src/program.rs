@@ -1,9 +1,7 @@
 //! Programs used as the source or target with `-N`.
 
 use std::ffi::OsStr;
-use std::io;
-use std::os::fd::AsFd;
-use std::os::unix::ffi::OsStrExt;
+use crate::plat::{self, OsStrExt};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -47,11 +45,11 @@ impl Program {
             return fail(libc::EPERM, "Pipe", reason);
         }
         let mut command = Command::new(program);
+        plat::quiet(&mut command);
         command.args(words);
         if reads_copy {
             // Standard output carries the replies to the control process.
-            let errors = io::stderr().as_fd().try_clone_to_owned();
-            command.stdin(Stdio::piped()).stdout(errors.map_or_else(|_| Stdio::null(), Stdio::from));
+            command.stdin(Stdio::piped()).stdout(plat::stderr_for_child());
         } else {
             command.stdin(Stdio::null()).stdout(Stdio::piped());
         }

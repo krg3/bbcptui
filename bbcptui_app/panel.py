@@ -4,7 +4,12 @@ import time
 from dataclasses import dataclass, field
 
 from .transfers import Entry, Location
-from .ui import clamp
+
+
+def clamp(index, length):
+    """An index within a list of this length. Here, since the window on Windows has no curses for ui.py."""
+    return max(0, min(index, length - 1))
+
 
 SORTS = ("name", "size", "date")
 # More that the graphical versions have columns for.
@@ -126,7 +131,7 @@ class Panel:
             key = (lambda entry: entry.size) if self.sort == "size" else (lambda entry: entry.modified)
             shown.sort(key=key, reverse=not self.reverse)
         shown.sort(key=lambda entry: not entry.is_directory)
-        if self.location and self.location.path != "/" and not query:
+        if self.location and not self.location.is_top and not query:
             shown.insert(0, Entry("..", "d"))
         self.entries = shown
         self.revision += 1

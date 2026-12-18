@@ -1,0 +1,11 @@
+[package]
+name = "bbcptui-launcher"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Starts bbcptui with the Python that the Windows installer brings"
+
+[profile.release]
+opt-level = "z"
+strip = true
+lto = true

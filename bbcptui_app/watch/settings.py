@@ -16,6 +16,7 @@ import tempfile
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
+from .. import system
 from ..preferences import FASTEST, HOME_PATH, NAME_PART, SLOWEST, FieldError, parse_speed
 
 # Names that programs use for files they have not finished.
@@ -78,9 +79,9 @@ class Watch:
                    "ignore": "".join(self.ignore)})
         if not self.name:
             raise FieldError("name", "Enter a name.")
-        if not self.folder.startswith(("/", "~")):
-            raise FieldError("folder", "Choose a folder. Its path starts with / or ~.")
-        if self.path in (Path("/"), Path.home()):
+        if not system.is_local_absolute(self.folder):
+            raise FieldError("folder", f"Choose a folder. Its path starts with {system.LOCAL_START}.")
+        if self.path in (Path("/"), Path.home()) or self.path.parent == self.path:
             raise FieldError("folder", "Choose a folder of its own, not your whole home folder or disk.")
         user, at, host = self.login.rpartition("@")
         if not NAME_PART.fullmatch(host) or at and not NAME_PART.fullmatch(user):

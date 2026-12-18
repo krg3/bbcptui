@@ -1,5 +1,6 @@
 """The program that sends new files of watched folders to servers."""
 
+import _thread
 import argparse
 import getpass
 import logging
@@ -8,6 +9,7 @@ import os
 import signal
 import sys
 
+from .. import system
 from ..panel import format_size
 from ..preferences import Config, FieldError
 from ..tasks import ERRORS
@@ -42,7 +44,8 @@ def run(arguments):
     lock = service.Lock()
     if not lock.take():
         sys.exit("bbcptui-watch: it runs already")
-    in_background = bool(os.environ.get("BBCPTUI_SERVICE")) or not sys.stderr.isatty()
+    # pythonw.exe has no stderr at all.
+    in_background = bool(os.environ.get("BBCPTUI_SERVICE")) or not (sys.stderr and sys.stderr.isatty())
     handler = (logging.handlers.RotatingFileHandler(service.log_path(), maxBytes=1 << 20, backupCount=3, encoding="utf-8",
                                                     errors="backslashreplace")
                if in_background else logging.StreamHandler())
@@ -63,7 +66,18 @@ def run(arguments):
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    signal.signal(signal.SIGHUP, again if in_background else stop)
+    if system.WINDOWS:
+        def request(name):
+            if name == "retry":
+                again()
+            else:
+                # Runs stop() in the main thread, which wake lets go on.
+                _thread.interrupt_main(signal.SIGTERM)
+                daemon.wake.set()
+
+        system.on_requests(service.state_folder(), ["stop", "retry"], request)
+    else:
+        signal.signal(signal.SIGHUP, again if in_background else stop)
     LOG.info("Started")
     try:
         daemon.run()
@@ -209,6 +223,8 @@ def start(_):
     kind = service.start()
     print("The watcher runs" + (", and starts at every login." if kind else " until the next restart. "
                                 "There is no systemd here that could start it at login."))
+    if kind == "Task Scheduler":
+        print(f"Task Scheduler has it as {service.TASK}.")
     if kind == "systemd":
         print("To keep it running while you are logged out: loginctl enable-linger")
 

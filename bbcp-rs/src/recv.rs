@@ -3,8 +3,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use crate::plat::{self, OsStrExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError};
@@ -93,7 +92,7 @@ pub fn open(config: &Config, item: &Incoming, path: &Path) -> Res<Output> {
     // The file stays write-only until it is complete, unless others are meant
     // to follow it as it grows. Then the set-uid bit marks it as incomplete.
     let shown = config.realtime.as_ref().is_some_and(|realtime| !realtime.hide);
-    options.mode(if shown { config.mode | 0o4200 } else { 0o200 });
+    plat::create_mode(&mut options, if shown { config.mode | 0o4200 } else { 0o200 });
     match options.open(path) {
         Ok(file) => Ok(Output::File(file)),
         Err(error) => io_fail(&error, "RecvFile", format_args!("opening {}", path.display())),
@@ -152,7 +151,7 @@ impl Writer<'_> {
                     block.buffer[block.length..length].fill(0);
                     self.padded |= length != block.length;
                 }
-                file.write_all_at(&block.buffer[..length], block.offset as u64)
+                plat::write_all_at(file, &block.buffer[..length], block.offset as u64)
             }
         };
         result.or_else(|error| io_fail(&error, "Write", format_args!("writing {}", self.name.display())))

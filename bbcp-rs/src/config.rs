@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::io::{BufRead, Read};
-use std::os::unix::ffi::OsStrExt;
+use crate::plat::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use crate::checksum::{unhex, Kind};
@@ -156,6 +156,10 @@ pub struct Operand {
 
 impl Operand {
     pub fn parse(spec: &[u8]) -> Operand {
+        // C:/ is a folder on Windows, not a host called C.
+        if crate::plat::has_drive(spec) {
+            return Operand { user: None, host: None, path: spec.to_vec() };
+        }
         let (mut user, mut host, mut start, mut at) = (None, None, 0, 0);
         while at < spec.len() {
             match spec[at] {
@@ -189,7 +193,7 @@ impl Operand {
     }
 
     pub fn is_relative(&self) -> bool {
-        self.path.first() != Some(&b'/')
+        self.path.first() != Some(&b'/') && !crate::plat::has_drive(&self.path)
     }
 
     /// The part of the path that names the object in the target directory. A

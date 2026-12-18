@@ -56,6 +56,11 @@ watch-env:
 macos:
 	packaging/macos/build.sh
 
+# dist/bbcptui-<version>-windows-x64-setup.exe, built in Docker.
+.PHONY: windows
+windows:
+	packaging/windows/build.sh
+
 # Static Linux builds that the app uploads to servers without bbcp.
 .PHONY: remote-bbcp
 remote-bbcp:

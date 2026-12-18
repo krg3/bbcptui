@@ -133,7 +133,7 @@ bbcptui-watch start
 bbcptui-watch status
 ```
 
-`bbcptui-watch --help` lists the other commands. In the Mac app, the same commands follow `/Applications/bbcp.app/Contents/MacOS/bbcp --watcher`.
+`bbcptui-watch --help` lists the other commands. In the Mac app, the same commands follow `/Applications/bbcp.app/Contents/MacOS/bbcp --watcher`. On Windows, use the window; Task Scheduler starts the watcher at login, as the task `bbcptui\Watcher`.
 
 - **When a file is sent.** The operating system reports changes, so the program sleeps until something happens. A file is sent when it has not changed for 10 seconds and no program of yours has it open for writing. Network drives are read every 10 seconds instead, because changes by other computers are not reported. Set a longer wait for files that other computers write slowly.
 - **What is ignored.** Hidden files, links, and names of unfinished downloads such as `*.part`. Files that were in the folder before you added it stay as they are, unless you choose otherwise.
@@ -223,6 +223,21 @@ rpmbuild -ba --define "_sourcedir $PWD/dist" dist/bbcptui.spec
 ```
 
 The binary packages are platform-specific. The bbcptui checkout does not declare a license for the TUI itself.
+
+## Windows
+
+The Windows version, for Windows 10 and 11 on x64, is the window only. Run the installer, `bbcptui-<version>-windows-x64-setup.exe`. It installs for your user, without asking for an administrator, into `%LOCALAPPDATA%\Programs\bbcptui`, adds bbcptui to the Start menu, and lists it under **Installed apps** for uninstalling. Your settings stay in `.config\bbcptui` in your user folder. The installer is not signed with a certificate that Windows knows, so SmartScreen warns about it: choose **More info**, then **Run anyway**.
+
+Windows has no SSH that the app could share connections with, so this version logs in with its own, [Paramiko](https://www.paramiko.org/). It reads the same files as OpenSSH: `.ssh\config`, `.ssh\known_hosts`, and the keys in `.ssh` in your user folder. It also uses the keys of an SSH agent, the **OpenSSH Authentication Agent** service of Windows or Pageant. It has no password login, so:
+
+1. Choose **Server > SSH Keys…** and click **Create Key**. This makes `.ssh\id_ed25519` without a passphrase. Windows lets only you read your user folder.
+2. Choose the server, enter your password for it, and click **Put Key on Server**. The password is used once and not saved. Or give the public key to whoever runs the server, with **Copy Public Key**.
+
+bbcp runs `bbcptui-ssh.exe` where it would run ssh, so that its connections go through the same logins. Folders are copied file by file, since streaming them needs tar and a shell here. Comparing copies with SHA-256 and listing their files happen in Python on the Windows side.
+
+Watched folders work as on Linux. Task Scheduler runs the watcher when you log in, and starts it again a minute after it fails. Network drives are read every 10 seconds.
+
+To build the installer on Linux, you need Docker. Commit your changes, run `make remote-bbcp`, then `make windows`. This builds bbcp and the small programs that start the app with MinGW, brings Python from python.org with the packages in `packaging/windows/requirements.txt`, and checks all of these against their SHA-256. It writes `dist/bbcptui-<version>-windows-x64-setup.exe`, which `make sign` includes. After a change of `packaging/windows/requirements.in`, run `UPDATE=1 packaging/windows/build.sh` to pin the packages again.
 
 ## Upstream source
 

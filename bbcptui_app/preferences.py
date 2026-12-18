@@ -5,6 +5,7 @@ import tempfile
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 
+from . import system
 from .transfers import Location
 
 THEMES = ("Blue", "Dracula", "Solarized")
@@ -73,10 +74,10 @@ class Server:
             raise FieldError("port", "Ports are 1 to 65535.")
         if self.remote and not self.remote.startswith("/") and not HOME_PATH.fullmatch(self.remote):
             raise FieldError("remote", "Start with / or ~, or leave this blank.")
-        if self.local and not self.local.startswith(("/", "~")):
-            raise FieldError("local", "Start with / or ~, or leave this blank.")
-        if self.key and not self.key.startswith(("/", "~")):
-            raise FieldError("key", "Start with / or ~, or leave this blank.")
+        if self.local and not system.is_local_absolute(self.local):
+            raise FieldError("local", f"Start with {system.LOCAL_START}, or leave this blank.")
+        if self.key and not system.is_local_absolute(self.key):
+            raise FieldError("key", f"Start with {system.LOCAL_START}, or leave this blank.")
 
     def check_against(self, others):
         """Refuse another way to reach a login that a site already has.

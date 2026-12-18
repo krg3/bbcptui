@@ -14,6 +14,7 @@ mod getopt;
 mod link;
 mod msg;
 mod net;
+mod plat;
 mod program;
 mod recv;
 mod relay;
@@ -26,7 +27,7 @@ mod v2;
 mod wire;
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::ffi::OsStringExt;
+use crate::plat::OsStringExt;
 use std::process::exit;
 use std::thread;
 use std::time::Duration;

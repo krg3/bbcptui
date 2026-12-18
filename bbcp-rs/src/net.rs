@@ -1,8 +1,10 @@
 //! Sockets: listening, connecting, tuning, and the line-based control stream.
 
+#[cfg(unix)]
 use std::ffi::{CStr, CString};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -132,8 +134,12 @@ pub fn own_name(numeric: bool, ipv4: bool) -> String {
 }
 
 fn look_up_own_name(numeric: bool, ipv4: bool) -> Option<String> {
+    #[cfg(windows)]
+    let name = crate::sys::host_name()?;
+    #[cfg(unix)]
     let mut buffer = [0u8; 256];
     // SAFETY: the buffer keeps a terminating null because its last byte is not offered.
+    #[cfg(unix)]
     let name = unsafe {
         if libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len() - 1) != 0 {
             return None;
@@ -152,6 +158,13 @@ fn look_up_own_name(numeric: bool, ipv4: bool) -> Option<String> {
     })
 }
 
+/// Windows gives names through its own calls. The address does as well.
+#[cfg(windows)]
+fn reverse(_: &SocketAddr) -> Option<String> {
+    None
+}
+
+#[cfg(unix)]
 fn reverse(address: &SocketAddr) -> Option<String> {
     let address = socket2::SockAddr::from(*address);
     let mut buffer = [0u8; 1025];
@@ -176,7 +189,14 @@ pub fn resolve(host: &str, port: u16, ipv4: bool) -> io::Result<Vec<SocketAddr>>
     Ok(found)
 }
 
+/// Windows has no /etc/services.
+#[cfg(windows)]
+fn service_port(_: &str) -> Option<u16> {
+    None
+}
+
 /// Look up a port in /etc/services, where sites may reserve a range for bbcp.
+#[cfg(unix)]
 fn service_port(name: &str) -> Option<u16> {
     let name = CString::new(name).ok()?;
     // SAFETY: the static record is read at once, before other threads start.
@@ -236,8 +256,14 @@ impl Listener {
 
     /// Wait for a connection for a limited time.
     pub fn poll(&self, wait: Duration) -> io::Result<Option<TcpStream>> {
+        #[cfg(windows)]
+        if !crate::sys::wait_socket(&self.listener, false, Some(wait))? {
+            return Ok(None);
+        }
+        #[cfg(unix)]
         let mut poll = libc::pollfd { fd: self.listener.as_raw_fd(), events: libc::POLLIN, revents: 0 };
         // SAFETY: poll is given one valid entry.
+        #[cfg(unix)]
         match unsafe { libc::poll(&mut poll, 1, wait.as_millis() as libc::c_int) } {
             0 => return Ok(None),
             1.. => {}

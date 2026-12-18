@@ -8,7 +8,6 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{self, Read};
 use std::net::Shutdown;
-use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -461,7 +460,7 @@ impl Source {
             return Ok(data);
         }
         let file = self.open(chunk.seq, item)?;
-        match file.read_exact_at(&mut data, chunk.offset) {
+        match crate::plat::read_exact_at(&file, &mut data, chunk.offset) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
                 return fail(29, "Read", format_args!("{} became shorter during the copy", show(&item.path)));

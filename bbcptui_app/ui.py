@@ -8,6 +8,7 @@ import unicodedata
 from contextlib import suppress
 
 from .mouse import Mouse
+from .panel import clamp  # noqa: F401 - for the modules that take it from here
 from .themes import init_palette
 
 ESC = "\x1b"
@@ -59,10 +60,6 @@ def fit_path(value, width):
     while value and text_width(value) > width - 1:
         value = value[1:]
     return "…" + value
-
-
-def clamp(index, length):
-    return max(0, min(index, length - 1))
 
 
 def navigate(key, index, length, page):

@@ -112,9 +112,9 @@ impl Place {
 
 fn start(command: &[Vec<u8>], port: u16, quiet: bool) -> io::Result<Ends> {
     use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
+    use crate::plat::OsStrExt;
     debug!("running {} RLY {port}", show(&command.join(&b' ')));
-    let mut child = Command::new(OsStr::from_bytes(&command[0]))
+    let mut child = crate::plat::quiet(&mut Command::new(OsStr::from_bytes(&command[0])))
         .args(command[1..].iter().map(|word| OsStr::from_bytes(word))).args(["RLY", &port.to_string()])
         .stdin(Stdio::piped()).stdout(Stdio::piped())
         .stderr(if quiet { Stdio::null() } else { Stdio::inherit() }).spawn()?;

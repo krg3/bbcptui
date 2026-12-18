@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::ffi::OsStrExt;
+use crate::plat::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -134,6 +134,7 @@ pub fn set_attributes(config: &Config, fs: Fs, path: &Path, entry: &Entry, mode:
     check(fs.set_mode(path, if all { entry.mode } else { mode }), "mode");
     if all {
         // Only root and members of the group can do this.
+        #[cfg(unix)]
         if let Some(group) = sys::group_id(&entry.group) {
             let _ = std::os::unix::fs::chown(path, None, Some(group));
         }
@@ -302,8 +303,12 @@ pub fn make_link(config: &Config, item: &Pending) -> Res<()> {
     if config.force {
         let _ = fs::remove_file(&item.path);
     }
-    std::os::unix::fs::symlink(contents, &item.path)
-        .or_else(|error| io_fail(&error, "Create_Link", format_args!("creating link {}", item.path.display())))
+    // Windows lets only some accounts make links, and they point at files.
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(contents, &item.path);
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(contents, &item.path);
+    made.or_else(|error| io_fail(&error, "Create_Link", format_args!("creating link {}", item.path.display())))
 }
 
 /// Tell the control process what was copied.

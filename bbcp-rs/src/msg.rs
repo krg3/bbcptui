@@ -96,6 +96,14 @@ pub fn rate(bytes: f64, seconds: f64) -> String {
 }
 
 /// Local time as `YYMMDD HH:MM:SS`.
+#[cfg(windows)]
+pub fn timestamp() -> String {
+    let (year, month, day, hour, minute, second) = crate::sys::local_time();
+    format!("{:02}{month:02}{day:02} {hour:02}:{minute:02}:{second:02}", year % 100)
+}
+
+/// Local time as `YYMMDD HH:MM:SS`.
+#[cfg(unix)]
 pub fn timestamp() -> String {
     // SAFETY: time and localtime_r only write to the locals passed to them.
     let tm = unsafe {

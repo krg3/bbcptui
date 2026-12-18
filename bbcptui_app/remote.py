@@ -11,6 +11,8 @@ import threading
 from contextlib import suppress
 from pathlib import Path
 
+from . import system
+
 SSH_OPTIONS = [
     "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=10",
 ]
@@ -83,7 +85,7 @@ def check_key(path):
                       f"puttygen {shlex.quote(str(path))} -O private-openssh -o {shlex.quote(str(path.with_suffix('')))}")
     if b"PRIVATE KEY" not in start:
         raise OSError(f"{path} is not a private key for SSH")
-    if path.stat().st_mode & 0o077:
+    if not system.WINDOWS and path.stat().st_mode & 0o077:
         # ssh ignores such keys and only reports that the login failed.
         raise OSError(f"Other users can read the private key {path}, so SSH refuses to use it. "
                       f"Protect it with: chmod 600 {shlex.quote(str(path))}")
@@ -113,7 +115,10 @@ class HostKeyProblem(OSError):
     def trust(self):
         """Save the key that was shown, for every program that uses SSH."""
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if self.changed:
+        if self.changed and system.WINDOWS:
+            from .sshlib import forget_host
+            forget_host(self.path, self.name)
+        elif self.changed:
             # This keeps a copy with .old at the end.
             result = subprocess.run(["ssh-keygen", "-R", self.name, "-f", str(self.path)], stdin=subprocess.DEVNULL,
                                     capture_output=True, timeout=10)
@@ -305,6 +310,32 @@ class SharedConnections:
                    else f"{host} is not known to SSH yet")
         return HostKeyProblem(host, message, "\n".join(fingerprints), lines, changed, name, path)
 
+    def run(self, host, script, stdin=b"", timeout=10):
+        """Run a shell script on a server, as subprocess.run would."""
+        return subprocess.run(ssh_command(host, script), input=stdin, capture_output=True, timeout=timeout)
+
+    def start(self, host, script, stdin, stdout, stderr):
+        """Start a shell script on a server, as a Popen that stdin is fed to."""
+        with tempfile.TemporaryFile() as feed:
+            feed.write(stdin)
+            feed.seek(0)
+            return subprocess.Popen(ssh_command(host, script), stdin=feed, stdout=stdout, stderr=stderr, **system.POPEN)
+
+    def put(self, host, local, remote, timeout=180):
+        """Copy a file to a server with SFTP."""
+        with tempfile.TemporaryDirectory() as stage:
+            # The link gives the file a name that SFTP's batch syntax can take.
+            upload = Path(stage) / "upload"
+            upload.symlink_to(Path(local).resolve())
+            batch = f"put {sftp_quote(str(upload))} {sftp_quote(remote)}\n"
+            try:
+                result = subprocess.run(["sftp", *self.options(host), "-b", "-", host], input=os.fsencode(batch),
+                                        capture_output=True, timeout=timeout)
+            except subprocess.TimeoutExpired as error:
+                raise OSError("SFTP upload timed out") from error
+            if result.returncode:
+                raise OSError(f"SFTP upload failed: {command_error(result)}")
+
     def control(self, host, command):
         """Send a command to a shared connection, with the options it has."""
         _, options = self.hosts.pop(host)
@@ -321,7 +352,11 @@ class SharedConnections:
             self.directory = None
 
 
-CONNECTIONS = SharedConnections()
+if system.WINDOWS:
+    from .sshlib import PythonConnections
+    CONNECTIONS = PythonConnections()
+else:
+    CONNECTIONS = SharedConnections()
 
 
 def ssh_command(host, script):
@@ -330,7 +365,28 @@ def ssh_command(host, script):
 
 def bbcp_ssh(host, executable):
     login = ("-l", "%U") if "@" in host else ()
+    if system.WINDOWS:
+        # bbcp on Windows takes double quotes around words with spaces.
+        words = [f'"{word}"' for word in (system.ssh_program(), *CONNECTIONS.options(host))]
+        return " ".join((words[0], "-x", "-a", *words[1:], "%4", "%I", *login, "%H", executable))
     return " ".join(("ssh", "-x", "-a", *CONNECTIONS.options(host), "%4", "%I", *login, "%H", executable))
+
+
+def run_script(host, script, stdin=b"", timeout=30):
+    """Run a shell script on a server, or with sh here when host is blank."""
+    if host:
+        return CONNECTIONS.run(host, script, stdin, timeout)
+    return subprocess.run(["sh", "-c", script], input=stdin, capture_output=True, timeout=timeout)
+
+
+def start_script(host, script, stdin, stdout, stderr):
+    """Start a shell script on a server, or with sh here, in the background."""
+    if host:
+        return CONNECTIONS.start(host, script, stdin, stdout, stderr)
+    with tempfile.TemporaryFile() as feed:
+        feed.write(stdin)
+        feed.seek(0)
+        return subprocess.Popen(["sh", "-c", script], stdin=feed, stdout=stdout, stderr=stderr, **system.POPEN)
 
 
 def output_text(result):
@@ -344,9 +400,7 @@ def command_error(result):
 
 def run_ssh(host, script, timeout=10):
     try:
-        result = subprocess.run(
-            ssh_command(host, script), stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
-        )
+        result = CONNECTIONS.run(host, script, timeout=timeout)
     except subprocess.TimeoutExpired as error:
         raise OSError("Remote bbcp check timed out over SSH") from error
     if result.returncode:
@@ -557,19 +611,7 @@ mv -f -- .bbcp "$old" && printf '%s\\n' "$old"
         quoted_stage = shlex.quote(stage)
         quoted_candidate = shlex.quote(candidate)
         try:
-            with tempfile.TemporaryDirectory() as local_stage:
-                upload = Path(local_stage) / "bbcp"
-                upload.symlink_to(build)
-                batch = f"put {sftp_quote(str(upload))} {sftp_quote(candidate)}\n"
-                try:
-                    result = subprocess.run(
-                        ["sftp", *CONNECTIONS.options(host), "-b", "-", host], input=os.fsencode(batch),
-                        capture_output=True, timeout=180,
-                    )
-                except subprocess.TimeoutExpired as error:
-                    raise OSError("SFTP upload timed out") from error
-                if result.returncode:
-                    raise OSError(f"SFTP upload failed: {command_error(result)}")
+            CONNECTIONS.put(host, build, candidate)
             run_ssh(host, f"""
 set -e
 chmod 700 -- {quoted_candidate}

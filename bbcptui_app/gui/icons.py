@@ -125,6 +125,7 @@ ICONS = {
                 + circle(7.5, 17, 2.6, BLUE),
     "watch": solid(FOLDER, AMBER) + solid("M8 16.500C10 13.500 12 12.500 15 12.500S20 13.500 22.500 16.500C20 19.500 18 20.500 15 20.500S10 19.500 8 16.500z", "#ffffff")
              + circle(15.2, 16.5, 2.6, BLUE),
+    "keys": circle(7.5, 12, 4.8, AMBER) + circle(6.3, 12, 1.6, "#ffffff") + line("M12 12h9.500M18.500 12v4M21.500 12v3", AMBER, 2.6),
     "limit": GAUGE,
     "set_limit": GAUGE + badge("M14.500 17h5", BLUE),
     "quickconnect": window(box(5, 6, 14, 3, BLUE, .8)),

@@ -5,6 +5,7 @@ import signal
 import sys
 from pathlib import Path
 
+from . import system
 from .history import History
 from .preferences import Config
 from .remote import CONNECTIONS
@@ -17,7 +18,7 @@ def find_binary(name):
     if name:
         return shutil.which(name)
     candidates = [
-        ROOT / "bbcp", ROOT / "bin/bbcp", ROOT / "bbcp-rs/target/release/bbcp", *sorted(ROOT.glob("vendor/bbcp/bin/*/bbcp")),
+        *([ROOT / "bbcp.exe"] if system.WINDOWS else []), ROOT / "bbcp", ROOT / "bin/bbcp", ROOT / "bbcp-rs/target/release/bbcp", *sorted(ROOT.glob("vendor/bbcp/bin/*/bbcp")),
     ]
     found = next((str(path) for path in candidates if path.is_file() and os.access(path, os.X_OK)), None)
     return found or shutil.which("bbcp")
@@ -34,7 +35,7 @@ def main():
                         help="check for bbcp on servers without installing it")
     parser.add_argument("--bbcp", help="path or command name for the bbcp executable")
     args = parser.parse_args()
-    if args.gui and args.left == "." and os.getcwd() == "/":
+    if args.gui and args.left == "." and (os.getcwd() == "/" or system.WINDOWS):
         # Programs opened from a desktop start in a folder nobody chose.
         args.left = str(Path.home())
     left = Location.parse(args.left)
@@ -68,7 +69,8 @@ def main():
         os._exit(1)
 
     # Closing the terminal window must still stop transfers and connections.
-    for number in (signal.SIGHUP, signal.SIGTERM, *([signal.SIGINT] if toolkit else [])):
+    hang_up = [signal.SIGHUP] if hasattr(signal, "SIGHUP") else []
+    for number in (*hang_up, signal.SIGTERM, *([signal.SIGINT] if toolkit else [])):
         signal.signal(number, stop)
     try:
         if toolkit:

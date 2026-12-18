@@ -3,7 +3,7 @@ import os
 import posixpath
 import re
 import shlex
-import signal
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -11,7 +11,8 @@ import time
 from contextlib import suppress
 from dataclasses import dataclass, field
 
-from .remote import RemoteBBCP, bbcp_ssh, command_error, ssh_command
+from . import system
+from .remote import RemoteBBCP, bbcp_ssh, command_error, run_script, start_script
 
 HOST = re.compile(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9_][A-Za-z0-9_.-]*")
 # Network tuning. bbcp's defaults (4 streams, 128 KiB window) cap throughput
@@ -23,6 +24,47 @@ LARGE_ENOUGH = 1 << 20
 COMPRESSION_LEVEL = "1"
 CHECKSUM = "c32c"
 VERIFY_HASH = "sha256sum"
+
+
+DRIVE = re.compile(r"[A-Za-z]:")
+
+
+def normalize(path):
+    """A path without . and .., which keeps the slash of a Windows drive."""
+    path = posixpath.normpath(path)
+    return path + "/" if DRIVE.fullmatch(path) else path
+
+
+class LogFile:
+    """A file that a program writes to and the app reads while it runs.
+
+    The app reads through a handle of its own, since moving a shared one
+    would move where the program writes.
+    """
+
+    def __init__(self):
+        descriptor, path = tempfile.mkstemp(prefix="bbcptui-", suffix=".log")
+        self.writer = os.fdopen(descriptor, "wb")
+        self.reader = open(path, "rb")
+        self.path = path
+        if not system.WINDOWS:
+            # Gone with the last handle. Windows cannot remove open files.
+            os.unlink(path)
+            self.path = None
+
+    def size(self):
+        return os.fstat(self.reader.fileno()).st_size
+
+    def read_at(self, size, offset):
+        self.reader.seek(offset)
+        return self.reader.read(size)
+
+    def close(self):
+        self.writer.close()
+        self.reader.close()
+        if self.path:
+            with suppress(OSError):
+                os.unlink(self.path)
 
 
 def shell_program(script):
@@ -44,15 +86,21 @@ class Location:
     def parse(cls, value, current=None):
         host, separator, path = value.partition(":")
         # Match explicit SSH endpoints. Absolute local paths can contain colons.
-        if separator and HOST.fullmatch(host) and path.startswith("/"):
+        # A Windows drive such as C: is not a host.
+        if separator and HOST.fullmatch(host) and path.startswith("/") and not (system.WINDOWS and len(host) == 1):
             return cls(posixpath.normpath(path), host)
         if current and current.host:
             return cls(posixpath.normpath(posixpath.join(current.path, value)), current.host)
         base = current.path if current else os.getcwd()
-        return cls(os.path.abspath(os.path.join(base, os.path.expanduser(value))))
+        return cls(normalize(system.local_path(os.path.abspath(os.path.join(base, os.path.expanduser(value))))))
 
     def child(self, name):
-        return Location(posixpath.normpath(posixpath.join(self.path, name)), self.host)
+        return Location(normalize(posixpath.join(self.path, name)), self.host)
+
+    @property
+    def is_top(self):
+        """Whether there is no folder above, as at / or a Windows drive."""
+        return self.path == "/" or (not self.host and system.is_root(self.path))
 
     def is_within(self, other):
         """Whether this is the other location or inside it."""
@@ -64,10 +112,17 @@ class Location:
     def delete_entries(self, names):
         if not names or any(name in ("", ".", "..") or "/" in name for name in names):
             raise ValueError("Select entries in the current directory")
-        command = ["rm", "-r", "--", *(self.child(name).path for name in names)]
-        if self.host:
-            command = ssh_command(self.host, shlex.join(command))
-        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True)
+        paths = [self.child(name).path for name in names]
+        if system.WINDOWS and not self.host:
+            for path in paths:
+                if os.path.isdir(path) and not os.path.islink(path) and not os.path.isjunction(path):
+                    shutil.rmtree(path)
+                elif os.path.isdir(path):
+                    os.rmdir(path)
+                else:
+                    os.unlink(path)
+            return
+        result = run_script(self.host, shlex.join(["rm", "-r", "--", *paths]), timeout=None)
         if result.returncode:
             raise OSError(command_error(result))
 
@@ -130,7 +185,7 @@ class Location:
                     if stat.S_ISREG(details.st_mode):
                         total += details.st_size
                         if details.st_size >= LARGE_ENOUGH:
-                            path = os.path.relpath(os.path.join(folder, name), self.path)
+                            path = system.local_path(os.path.relpath(os.path.join(folder, name), self.path))
                             sizes[posixpath.join(posixpath.basename(self.path.rstrip("/")), path)] = details.st_size
         return total, sizes
 
@@ -156,7 +211,7 @@ class Location:
                 details = os.lstat(path)
                 kind = next((kind for kind, test in (("f", stat.S_ISREG), ("d", stat.S_ISDIR), ("l", stat.S_ISLNK))
                              if test(details.st_mode)), "?")
-                result[os.path.relpath(path, self.path)] = kind, details.st_size, stat.S_IMODE(details.st_mode)
+                result[system.local_path(os.path.relpath(path, self.path))] = kind, details.st_size, stat.S_IMODE(details.st_mode)
         return result
 
     def preview(self, name, limit=65536):
@@ -177,8 +232,7 @@ class Location:
         return text + (f"\n\nOnly the first {limit // 1024} KiB are shown." if len(content) > limit else "")
 
     def run(self, script, timeout=30):
-        result = subprocess.run(ssh_command(self.host, script), stdin=subprocess.DEVNULL,
-                                capture_output=True, timeout=timeout)
+        result = run_script(self.host, script, timeout=timeout)
         if result.returncode:
             raise OSError(command_error(result))
         return result.stdout
@@ -190,9 +244,7 @@ class Location:
                 f"find {shlex.quote(self.path)}/ -mindepth 1 -maxdepth 1 "
                 r"-printf '%y\0%Y\0%s\0%T@\0%M\0%u %g\0%f\0'"
             )
-            output = subprocess.run(
-                ssh_command(self.host, command), stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
-            )
+            output = run_script(self.host, command, timeout=30)
             if output.returncode:
                 raise OSError(os.fsdecode(output.stderr).strip() or "SSH directory listing failed")
             fields = output.stdout.split(b"\0")
@@ -278,10 +330,10 @@ class DirectoryProgress(RateReader):
         self.size = None
         self.sizes = {}
 
-    def update(self, fd, end, finished):
+    def update(self, log, end, finished):
         # Read each record once, even if many small files finish between polls.
         while self.position < end:
-            chunk = os.pread(fd, min(65536, end - self.position), self.position)
+            chunk = log.read_at(min(65536, end - self.position), self.position)
             if not chunk:
                 break
             self.position += len(chunk)
@@ -472,7 +524,8 @@ class Transfer:
             source = source_location.path
             target = target_location.path
             if not source_location.host:
-                source, target = os.path.realpath(source), os.path.realpath(target)
+                source = system.local_path(os.path.realpath(source))
+                target = system.local_path(os.path.realpath(target))
             if target == source or (self.recursive and target.startswith(source.rstrip("/") + "/")):
                 raise ValueError("Destination is inside the source")
         # The large-file part writes into the folder the tar part created.
@@ -522,11 +575,10 @@ class Transfer:
     def large_file_test(self):
         return f"-type f -size +{self.large_file_bytes}c"
 
-    def scan_command(self):
+    def scan_script(self):
         """List the files a stream hands to bbcp, NUL-separated and relative to the parent."""
         parent, name = self.source_parts
-        script = f"cd -- {shlex.quote(parent)} && find {shlex.quote(name)} {self.large_file_test()} -print0"
-        return ssh_command(self.source.host, script) if self.source.host else ["sh", "-c", script]
+        return f"cd -- {shlex.quote(parent)} && find {shlex.quote(name)} {self.large_file_test()} -print0"
 
     def stream_programs(self):
         parent, name = self.source_parts
@@ -560,7 +612,8 @@ class Transfer:
         if any("\n" in path or "\r" in path for path in paths):
             raise ValueError("Files with line breaks in their names cannot be listed for bbcp")
         with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", errors="surrogateescape", prefix="bbcptui-", suffix=".list", delete=False,
+            # bbcp reads lines that end in \n alone, also on Windows.
+            "w", encoding="utf-8", errors="surrogateescape", newline="\n", prefix="bbcptui-", suffix=".list", delete=False,
         ) as stream:
             stream.write("".join(f"{path}\n" for path in paths))
         self.list_path = stream.name
@@ -571,14 +624,26 @@ class Transfer:
                 os.unlink(self.list_path)
             self.list_path = ""
 
-    def verify_command(self, location):
-        """Hash every file of this job's copy at location, keyed by relative path.
+    def verify_process(self, location, output, errors):
+        """Hash every file of this job's copy at location, keyed by relative path,
+        in the background."""
+        if system.WINDOWS and not location.host:
+            return system.Task(lambda stopped: self.hash_here(location, stopped), output, errors)
+        names = b"".join(os.fsencode(name) + b"\0" for name in self.names)
+        return start_script(location.host, self.verify_script(location), names, output, errors)
 
-        The names of files copied together are read from standard input.
-        """
+    def hash_here(self, location, stopped):
+        """What verify_script prints, in Python, for Windows."""
         if self.names:
-            script = f"cd -- {shlex.quote(location.path)} && xargs -0 {VERIFY_HASH} --"
-            return ssh_command(location.host, script) if location.host else ["sh", "-c", script]
+            return system.hash_files(location.path, self.names, stopped)
+        parent, name = posixpath.split(location.path.rstrip("/"))
+        names = system.find_files(parent, name) if self.recursive else [name]
+        return system.hash_files(parent, names, stopped)
+
+    def verify_script(self, location):
+        """The names of files copied together are read from standard input."""
+        if self.names:
+            return f"cd -- {shlex.quote(location.path)} && xargs -0 {VERIFY_HASH} --"
         parent, name = posixpath.split(location.path.rstrip("/"))
         quoted = shlex.quote(name)
         if self.recursive:
@@ -590,8 +655,7 @@ class Transfer:
             )
         else:
             listing = f"{VERIFY_HASH} -- {quoted}"
-        script = f"cd -- {shlex.quote(parent or '/')} || exit 2\n{listing}"
-        return ssh_command(location.host, script) if location.host else ["sh", "-c", script]
+        return f"cd -- {shlex.quote(parent or '/')} || exit 2\n{listing}"
 
 
 # A paused copy runs for a moment at this interval. Otherwise bbcp gives up after
@@ -603,13 +667,10 @@ PULSE = 0.3
 class Background:
     """Run a command without blocking the interface and collect its output."""
 
-    def __init__(self, command):
+    def __init__(self, host, script):
         self.output, self.errors = tempfile.TemporaryFile(), tempfile.TemporaryFile()
         try:
-            self.process = subprocess.Popen(
-                command, stdin=subprocess.DEVNULL,
-                stdout=self.output, stderr=self.errors, start_new_session=True,
-            )
+            self.process = start_script(host, script, b"", self.output, self.errors)
         except OSError:
             self.close()
             raise
@@ -628,7 +689,7 @@ class Background:
     def cancel(self):
         if self.process.poll() is None:
             with suppress(ProcessLookupError):
-                os.killpg(self.process.pid, signal.SIGKILL)
+                system.kill(self.process)
             self.process.wait()
         self.close()
 
@@ -646,13 +707,7 @@ class Verification:
         for location in (job.source, job.target):
             output, errors = tempfile.TemporaryFile(), tempfile.TemporaryFile()
             try:
-                with tempfile.TemporaryFile() as names:
-                    names.writelines(os.fsencode(name) + b"\0" for name in job.names)
-                    names.seek(0)
-                    process = subprocess.Popen(
-                        job.verify_command(location), stdin=names,
-                        stdout=output, stderr=errors, start_new_session=True,
-                    )
+                process = job.verify_process(location, output, errors)
             except OSError:
                 output.close()
                 errors.close()
@@ -693,7 +748,7 @@ class Verification:
         for process, output, errors in self.processes:
             if process.poll() is None:
                 with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
+                    system.kill(process)
                 process.wait()
             output.close()
             errors.close()
@@ -742,7 +797,7 @@ class TransferQueue:
         if self.paused is None:
             self.paused = time.time()
             self.pulsing, self.pulse = False, time.monotonic() + PULSE_INTERVAL
-            self.signal(signal.SIGSTOP)
+            self.signal(system.stop)
 
     def resume(self):
         if self.paused is None:
@@ -751,14 +806,15 @@ class TransferQueue:
             # The pause does not count for the duration and the average speed.
             self.active.started += time.time() - self.paused
         self.paused = None
-        self.signal(signal.SIGCONT)
+        self.signal(system.resume)
 
-    def signal(self, number):
-        """Signal the running copy. False if there is none."""
+    def signal(self, action):
+        """Pause, resume or end the running copy with a function of system.
+        False if there is none."""
         if not self.process or self.process.poll() is not None:
             return False
         try:
-            os.killpg(self.process.pid, number)
+            action(self.process)
         except ProcessLookupError:
             return False
         return True
@@ -768,7 +824,7 @@ class TransferQueue:
         if time.monotonic() >= self.pulse:
             self.pulsing = not self.pulsing
             self.pulse = time.monotonic() + (PULSE if self.pulsing else PULSE_INTERVAL)
-            self.signal(signal.SIGCONT if self.pulsing else signal.SIGSTOP)
+            self.signal(system.resume if self.pulsing else system.stop)
 
     @property
     def has_work(self):
@@ -842,12 +898,11 @@ class TransferQueue:
         if self.active:
             job = self.active
             finished = self.process.poll()
-            fd = self.log.fileno()
-            end = os.fstat(fd).st_size
-            output = os.fsdecode(os.pread(fd, 8192, max(0, end - 8192)))
+            end = self.log.size()
+            output = os.fsdecode(self.log.read_at(8192, max(0, end - 8192)))
             if self.directory_progress is not None:
                 self.directory_progress.size, self.directory_progress.sizes = job.expected
-                self.directory_progress.update(fd, end, finished is not None)
+                self.directory_progress.update(self.log, end, finished is not None)
                 job.fraction, job.speed = self.directory_progress.fraction, self.directory_progress.speed
                 # A single file has no files to count.
                 job.progress = self.directory_progress.summary(running=finished is None) if job.recursive or job.names else ""
@@ -909,6 +964,9 @@ class TransferQueue:
             job = self.next_job()
         if job is None:
             return
+        if system.WINDOWS:
+            # Streams need tar and sh on this side.
+            job.stream = False
         job.started, job.fraction, job.speed = time.time(), None, 0
         job.output = job.progress = job.earlier_output = job.output_body = ""
         job.large_files = ()
@@ -920,7 +978,7 @@ class TransferQueue:
         job.phase = "scan"
         try:
             job.check()
-            self.scan = Background(job.scan_command())
+            self.scan = Background(job.source.host, job.scan_script())
         except (OSError, ValueError) as error:
             self.active = job
             self.finish(job, "Failed", str(error))
@@ -931,7 +989,7 @@ class TransferQueue:
 
     def start(self, job, phase):
         job.phase = phase
-        log = tempfile.TemporaryFile()
+        log = LogFile()
         try:
             if phase == "large" or job.names:
                 job.write_large_file_list()
@@ -940,8 +998,7 @@ class TransferQueue:
             self.on_command(command)
             receiver = self.remote.executable(job.directory.host) if job.directory.host else self.binary
             self.process = subprocess.Popen(
-                command, stdin=subprocess.DEVNULL,
-                stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+                command, stdin=subprocess.DEVNULL, stdout=log.writer, stderr=subprocess.STDOUT, **system.POPEN,
             )
         except (OSError, ValueError) as error:
             log.close()
@@ -967,7 +1024,7 @@ class TransferQueue:
                 setattr(self, name, None)
                 self.finish(self.active, state)
                 return
-        if self.signal(signal.SIGKILL):
+        if self.signal(system.kill):
             self.stop_state = state
 
     def close(self):

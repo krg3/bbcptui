@@ -37,9 +37,6 @@ bbcptui (2.5+4) forky; urgency=medium
 
 bbcptui (2.5+3) forky; urgency=medium
 
-  * Use the Rust version of bbcp on this computer too, instead of the original
-    C++ program. Copies are encrypted if the server has it as well, and large
-    files are no longer lost in folders whose path has a space.
   * Compare folders that the other side has already, and offer to copy only
     what is missing, smaller, or unfinished there.
 

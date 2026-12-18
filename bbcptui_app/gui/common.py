@@ -16,7 +16,7 @@ from ..core import (
     LOCAL, REMOTE, TEXT_OPTIONS, TRANSFER_OPTIONS, Core, format_speed, format_time, reason, time_left,
 )
 from ..history import Record
-from ..panel import count, file_type, format_date, format_size
+from ..panel import count, file_kind, file_type, format_date, format_size
 from ..preferences import FieldError, Server
 from ..tasks import ERRORS
 from ..transfers import Location, Transfer
@@ -366,7 +366,12 @@ class Presenter(Core):
 
     @staticmethod
     def file_icon(entry):
-        return "folder" if entry.is_directory else "link" if entry.kind == "l" else "file"
+        if entry.is_directory:
+            return "folder"
+        if entry.kind == "l":
+            return "link"
+        kind = file_kind(entry.name)
+        return f"file_{kind}" if kind else "file"
 
     def comparison(self, side):
         """Which entries differ from the other side, for coloring them.

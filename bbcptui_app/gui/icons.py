@@ -51,6 +51,35 @@ def badge(mark, color):
 GAUGE = (solid("M2 15a10 10 0 0 1 20 0 10 10 0 0 1-1.300 5H3.300A10 10 0 0 1 2 15z", GRAY)
          + line("M5.500 15a6.500 6.500 0 0 1 3.200-5.600", "#8fe0a0", 2) + line("M18.500 15a6.500 6.500 0 0 0-2.400-5", "#ff9d94", 2)
          + line("M12 15.500l3.500-6", "#ffffff", 2) + circle(12, 15.5, 1.8, "#ffffff"))
+PURPLE, ORANGE, BROWN, SLATE = "#8e5cc4", "#e07b39", "#a37a3b", "#2f3e4c"
+PAGE = solid("M5 2h9l5 5v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z", "#e4eaef") + solid("M14 2l5 5h-5z", "#b4bec7")
+LINES = "M7.500 10.500h8M7.500 13.500h8M7.500 16.500h8M7.500 19.500h5"
+
+
+def page(*marks):
+    """A sheet of paper with a sign of what is on it."""
+    return PAGE + "".join(marks)
+
+
+# One for each kind in bbcptui_app.panel.FILE_KINDS, as file_<kind>.
+FILE_ICONS = {
+    "text": page(line(LINES, GRAY, 1.4)),
+    "document": page(line(LINES, BLUE, 1.6)),
+    "pdf": page(line("M7.500 8.500h5M7.500 11.500h8", GRAY, 1.4), box(6, 14, 11, 6, RED, 1),
+                line("M8.300 17h1.400M11 17h1.400M13.700 17h1.400", "#ffffff", 1.6)),
+    "spreadsheet": page(box(6.5, 10, 10, 9.5, GREEN, 1) + line("M6.500 13.200h10M6.500 16.300h10M10 10v9.500M13.300 10v9.500",
+                                                                  "#ffffff", 1)),
+    "presentation": page(box(6.5, 10, 10, 6.5, ORANGE, 1) + line("M11.500 16.500v3M9.500 19.500h4", ORANGE, 1.4)),
+    "image": page(box(6.5, 10, 10, 9.5, "#cfe6f7", 1) + solid("M6.500 19.500l3.500-5 2.500 3 1.800-2 2.200 4z", GREEN)
+                  + circle(13.8, 12.6, 1.4, AMBER)),
+    "audio": page(line("M10 18V11.500l5.500-1.500v6.500", PURPLE, 1.6) + circle(8.6, 18, 1.8, PURPLE)
+                  + circle(14.1, 16.5, 1.8, PURPLE)),
+    "video": page(box(6.5, 10.5, 10, 8.5, SLATE, 1) + solid("M10.300 12.500v4.500l3.900-2.250z", "#ffffff")),
+    "archive": page(*(box(x, y, 1.6, 1.6, BROWN, .3) for x, y in ((10, 3), (11.6, 4.6), (10, 6.2), (11.6, 7.8), (10, 9.4))),
+                    box(9.4, 11.5, 4.8, 6.5, BROWN, 1), box(10.6, 14, 2.4, 1.6, "#ffffff", .5)),
+    "code": page(line("M9.500 11.500l-2.500 3 2.500 3M13.500 11.500l2.500 3-2.500 3", BLUE, 1.6)),
+    "program": page(box(6.5, 10, 10, 9, SLATE, 1) + line("M8.500 12.700l2 1.700-2 1.700M12 16.500h3", "#ffffff", 1.3)),
+}
 PLUS = badge("M17 14v6M14 17h6", GREEN)
 UP, DOWN = "M12 20V6M6 12l6-6 6 6", "M12 4v14M6 12l6 6 6-6"
 ICONS = {
@@ -106,6 +135,7 @@ ICONS = {
     "priority": box(4, 14, 4, 6, GRAY, 1) + box(10, 9, 4, 11, AMBER, 1) + box(16, 4, 4, 16, GREEN, 1),
     "computer": box(3, 4, 18, 12, BLUE) + box(5, 6, 14, 8, LIGHT, .5) + box(8, 18, 8, 2, GRAY, 1),
 }
+ICONS.update({f"file_{kind}": picture for kind, picture in FILE_ICONS.items()})
 
 
 def svg(name):

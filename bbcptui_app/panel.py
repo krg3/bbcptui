@@ -39,6 +39,29 @@ def file_type(entry):
     return f"{extension}-file" if extension else "File"
 
 
+# What kind of file a name is, by its extension, for its icon.
+FILE_KINDS = {kind: set(extensions.split()) for kind, extensions in {
+    "text": "txt text md markdown rst log nfo conf cfg ini env readme",
+    "document": "doc docx odt rtf pages tex epub",
+    "pdf": "pdf",
+    "spreadsheet": "xls xlsx xlsm ods csv tsv numbers",
+    "presentation": "ppt pptx odp key",
+    "image": "png jpg jpeg gif bmp webp svg tif tiff heic heif ico avif raw cr2 cr3 nef arw dng psd xcf",
+    "audio": "mp3 flac wav ogg oga opus m4a aac wma aiff aif mka",
+    "video": "mp4 mkv avi mov webm m4v wmv mpg mpeg ts m2ts flv 3gp vob",
+    "archive": "zip tar gz tgz bz2 tbz2 xz txz zst tzst 7z rar lz4 lzma iso img dmg deb rpm apk jar cab",
+    "code": "py c h cc cpp hpp rs go java kt js mjs ts tsx jsx sh bash zsh fish pl rb php lua swift cs "
+            "json yaml yml toml xml html htm css scss sql mk cmake gradle ipynb",
+    "program": "exe msi appimage bin run app so dll",
+}.items()}
+KIND_OF = {extension: kind for kind, extensions in FILE_KINDS.items() for extension in extensions}
+
+
+def file_kind(name):
+    """The kind of file this name is, or None if the extension says nothing."""
+    return KIND_OF.get(posixpath.splitext(name)[1][1:].lower())
+
+
 def count(number, noun):
     return f"{number} {noun}{'' if number == 1 else 's'}"
 

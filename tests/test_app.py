@@ -496,6 +496,14 @@ class Graphical(Files):
     def entries(self, *names):
         return [entry for entry in self.main.panels[0].entries if entry.name in names]
 
+    def test_icons_for_kinds_of_files(self):
+        from bbcptui_app.panel import FILE_KINDS
+        for kind in FILE_KINDS:
+            self.assertIn(f"file_{kind}", ICONS)
+        for name, kind, icon in (("a.txt", "f", "file_text"), ("B.XLSX", "f", "file_spreadsheet"), ("x.tar.gz", "f", "file_archive"),
+                                 ("notes", "f", "file"), ("film.mkv", "l", "link"), ("pics.jpg", "d", "folder")):
+            self.assertEqual(self.main.file_icon(Entry(name, kind)), icon, name)
+
     def test_opening_local_files(self):
         self.main.side = 0
         for names, enabled in ((("one",), True), (("one", "two"), True), (("sub",), False), ((), False)):

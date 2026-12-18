@@ -68,7 +68,7 @@ It uses the toolkit of the desktop: Qt on KDE, LXQt, and macOS, and GTK on GNOME
 
 `make gui-env` installs Qt in `.venv` inside this folder. The app finds it there by itself.
 
-On a Mac, `make macos` builds a self-contained `bbcp.app` and a disk image in `dist`. It needs `rustup` and `zig` for the Linux builds that the app uploads to servers. The app runs on the same type of processor and at least the macOS version that the Python on the building Mac is made for. It is not signed by a registered developer, so on another Mac, right-click it and choose **Open** the first time, or allow it in System Settings under **Privacy & Security**.
+On a Mac, `make macos` builds a self-contained `bbcp.app` and a disk image in `dist`. It needs `rustup` and `zig`, or Docker, for the Linux builds that the app uploads to servers. The app runs on the same type of processor and at least the macOS version that the Python on the building Mac is made for. It is not signed by a registered developer, so on another Mac, right-click it and choose **Open** the first time, or allow it in System Settings under **Privacy & Security**.
 
 - **Transfers.** Double-click a file, drag it to the other list, or use **Upload** and **Download** from the context menu. These start at once. **Add Files to Queue** waits for **Process Queue** (Ctrl+P). **Pause Transfers** freezes the running copy, and continues it from there when you click it again. If the target exists, the app asks whether to overwrite or skip it. For a folder that is there already, it compares both sides first, and can copy only what is missing. You can also drop files from other programs on a list.
 - **Opening files.** **Open** in the context menu of a local file opens it with the application your desktop uses for that type of file.
@@ -108,7 +108,7 @@ The app keeps a `~/.bbcp` that it uploaded up to date. If its own bbcp is newer,
 
 After an upload, the app compares the SHA-256 of the file on the server with its own and writes it to `~/.bbcp.sha256`. Each time it connects, it checks `~/.bbcp` against that record and refuses to run a copy that has changed. This catches damaged or half-finished uploads and a replaced file. It cannot protect against somebody who controls the server, since the server runs the check. The server needs `sha256sum`, `shasum`, or `openssl` for it.
 
-The uploaded program has to match the server. Run `make remote-bbcp` once to build it for Linux on x86_64 and ARM. This needs [rustup](https://rustup.rs) and [zig](https://ziglang.org), and the results run on any distribution. Without them, the app can only upload its own bbcp, from a Linux computer to a server with the same type of processor.
+The uploaded program has to match the server. Run `make remote-bbcp` once to build it for Linux on x86_64 and ARM. This uses [rustup](https://rustup.rs) and [zig](https://ziglang.org) if you have both, and otherwise builds in Docker with `packaging/build/Dockerfile`. The results run on any distribution. Without them, the app can only upload its own bbcp, from a Linux computer to a server with the same type of processor.
 
 File contents travel over bbcp's own connections, not through ssh. They are encrypted if both sides have protocol 2 from [bbcp-rs](bbcp-rs/README.md). bbcp connects to the server's SSH host name on a port from 5031 to 5039. If a firewall blocks that, it finds another way by itself:
 

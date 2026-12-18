@@ -5,12 +5,27 @@
 # usage: build-static.sh <output folder>
 # The builds carry the version of the commit they are made from, so this
 # refuses uncommitted changes. RELEASE=<version> overrides that, for testing.
+# Without rustup or zig here, it builds in Docker, with packaging/build/Dockerfile.
 set -eu
 output=${1:?usage: build-static.sh <output folder>}
 release=${RELEASE:-$("$(dirname "$0")/../packaging/version.sh" --release)}
 case "$release" in
     *[!0-9.+]*|"") echo "build-static.sh: not a version: $release" >&2; exit 1;;
 esac
+if [ -z "${BBCP_IN_CONTAINER:-}" ] && ! { command -v rustup && command -v zig; } >/dev/null 2>&1; then
+    command -v docker >/dev/null || { echo "build-static.sh: rustup and zig are required, or Docker to build without them" >&2; exit 1; }
+    echo "build-static.sh: no rustup or zig here, so this builds in Docker"
+    mkdir -p "$output"
+    output=$(cd "$output" && pwd)
+    root=$(cd "$(dirname "$0")/.." && pwd)
+    mkdir -p "$root/build/static"
+    docker build -q -t bbcptui-build "$root/packaging/build" >/dev/null
+    # The output folder has a place of its own, since it can be outside the checkout.
+    exec docker run --rm --user "$(id -u):$(id -g)" -e HOME=/cache -e CARGO_HOME=/cache/cargo \
+        -e RELEASE="$release" -e BBCP_IN_CONTAINER=1 \
+        -v "$root:/src" -v "$root/build/static:/cache" -v "$output:/out" -w /src \
+        bbcptui-build sh bbcp-rs/build-static.sh /out
+fi
 export BBCP_VERSION="17.12.00.00.0.3-$release"
 mkdir -p "$output"
 output=$(cd "$output" && pwd)

@@ -15,7 +15,7 @@ set -eu
 
 PYTHON_VERSION=3.13.17
 PYTHON_SHA256=9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38
-IMAGE=bbcptui-windows-build
+IMAGE=bbcptui-build
 
 if [ "${1:-}" != --inside ]; then
     cd "$(dirname "$0")/../.."
@@ -35,7 +35,7 @@ if [ "${1:-}" != --inside ]; then
     output=${OUTPUT:-dist}
     mkdir -p "$output" build/windows
     output=$(cd "$output" && pwd)
-    docker build -q -t "$IMAGE" packaging/windows >/dev/null
+    docker build -q -t "$IMAGE" packaging/build >/dev/null
     docker run --rm --user "$(id -u):$(id -g)" -e HOME=/cache/home -e RELEASE="$release" -e UPDATE="${UPDATE:-}" \
         -v "$PWD:/src:ro" -v "$PWD/build/windows:/cache" -v "$output:/out" -w /src \
         "$IMAGE" sh packaging/windows/build.sh --inside

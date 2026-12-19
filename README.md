@@ -1,6 +1,6 @@
 # bbcptui
 
-A terminal file manager for copying to and from servers with [bbcp](https://github.com/eeertekin/bbcp). It is laid out like FileZilla, with your files on the left, the server on the right, and transfers below. The keys follow Midnight Commander.
+A file manager for copying to and from linux servers with [bbcp](https://github.com/eeertekin/bbcp). Terminal user interface or GUI, your choice. It is laid out like FileZilla, with your files on the left, the server on the right, and transfers below. The keybindings follow Midnight Commander.
 
 ## Build and run
 
@@ -10,14 +10,7 @@ On Linux, install Python 3.10 or later with curses, a C/C++ toolchain, GNU Make,
 make
 ./bbcptui
 ```
-
-For a window instead, see [Graphical version](#graphical-version).
-
-You can name a local folder and a server to open, as in `./bbcptui ~/source user@server.example:/data`. A second local folder instead of a server makes it a local file manager.
-
-The launcher uses the bundled `bbcp`, then a release build in [bbcp-rs](bbcp-rs/README.md), then a build in `vendor/bbcp`, and then `bbcp` on PATH. Use `--bbcp /path/to/bbcp` for a different one.
-
-## Getting started
+##Keys and Usage
 
 1. Press **F2** for the Site Manager. Enter a host and press **Enter** to save it, and again to connect.
 2. Mark files with **Insert** or **Space**, or by pattern with **+**.
@@ -100,7 +93,7 @@ Type the first letters of a name to jump to it in the window. The same letter ag
 
 ## Servers
 
-Connections use `ssh` with your own keys and configuration. Passwords are not supported, and the app never accepts a host key by itself. If SSH does not know a server, the app shows the fingerprint of its key and asks whether to trust it. If the key is different from the saved one, it warns you, because somebody could be intercepting the connection, and replaces the saved key only if you say so. It saves keys in your own `known_hosts` and keeps the previous file as `known_hosts.old`. The app logs in once per server and shares that connection, which keeps browsing quick on distant servers. Server folders open in the background, and listings are reused for five minutes. **Ctrl+R** reads them again.
+Connections use `ssh` with your own keys and configuration. Passwords are not supported. If SSH does not know a server, the app shows the fingerprint of its key and asks whether to trust it. If the key is different from the saved one, it warns you, because somebody could be intercepting the connection, and replaces the saved key only if you say so. It saves keys in your own `known_hosts` and keeps the previous file as `known_hosts.old`. The app logs in once per server and shares that connection, which keeps browsing quick on distant servers. Server folders open in the background, and listings are reused for five minutes. **Ctrl+R** reads them again.
 
 Servers need GNU `find` for browsing. On connection, the app looks for `~/.bbcp` and for `bbcp` on the PATH, and uses whichever has the higher version. If there is neither, it uploads one as `~/.bbcp`. Use `--no-remote-install` to only check.
 
@@ -226,7 +219,7 @@ The binary packages are platform-specific. The bbcptui checkout does not declare
 
 ## Windows
 
-The Windows version, for Windows 10 and 11 on x64, is the window only. Run the installer, `bbcptui-<version>-windows-x64-setup.exe`. It installs for your user, without asking for an administrator, into `%LOCALAPPDATA%\Programs\bbcptui`, adds bbcptui to the Start menu, and lists it under **Installed apps** for uninstalling. Your settings stay in `.config\bbcptui` in your user folder. The installer is not signed with a certificate that Windows knows, so SmartScreen warns about it: choose **More info**, then **Run anyway**.
+The Windows version, for Windows 10 and 11 on x64, is the GUI only. Run the installer, `bbcptui-<version>-windows-x64-setup.exe`. It installs into `%LOCALAPPDATA%\Programs\bbcptui`, adds bbcptui to the Start menu, and lists it under **Installed apps** for uninstalling. Your settings stay in `.config\bbcptui` in your user folder. The installer is not signed with a certificate that Windows knows, so SmartScreen warns about it: choose **More info**, then **Run anyway**.
 
 Windows has no SSH that the app could share connections with, so this version logs in with its own, [Paramiko](https://www.paramiko.org/). It reads the same files as OpenSSH: `.ssh\config`, `.ssh\known_hosts`, and the keys in `.ssh` in your user folder. It also uses the keys of an SSH agent, the **OpenSSH Authentication Agent** service of Windows or Pageant. It has no password login, so:
 

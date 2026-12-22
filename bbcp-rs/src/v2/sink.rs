@@ -357,8 +357,14 @@ impl Sink {
 
         let (_finished, done) = channel();
         if config.progress > 0 {
-            let (config, counts, expected) = (config.clone(), self.counts.clone(), plan.bytes);
-            thread::spawn(move || report_progress(&config, expected, &counts, &done));
+            // A copy that continues counts what arrived before.
+            let (expected, already) = slots.values().fold((0i64, 0u64), |(expected, already), slot| {
+                let size = slot.item.entry.size.max(0);
+                let arrived = slot.progress.lock().unwrap().extents.total().min(size as u64);
+                (expected.saturating_add(size), already + arrived)
+            });
+            let (config, counts) = (config.clone(), self.counts.clone());
+            thread::spawn(move || report_progress(&config, expected, already, &counts, &done));
         }
         let housekeeper = self.clone();
         thread::spawn(move || housekeeper.keep_house());

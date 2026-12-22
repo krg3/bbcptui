@@ -258,14 +258,16 @@ fn checksum(checks: &Checks, running: bool, name: &Path, input: &mut Reader, out
 }
 
 /// Print a progress line every few seconds until `finished` is dropped.
-pub fn report_progress(config: &Config, expected: i64, counts: &Counts, finished: &std::sync::mpsc::Receiver<()>) {
+/// `already` is what an earlier try left of the `expected` bytes: it counts
+/// for how far the copy is, not for its speed.
+pub fn report_progress(config: &Config, expected: i64, already: u64, counts: &Counts, finished: &std::sync::mpsc::Receiver<()>) {
     let start = Instant::now();
     let (mut last_time, mut last_bytes) = (start, 0);
     let interval = Duration::from_secs(config.progress);
     while finished.recv_timeout(interval) == Err(RecvTimeoutError::Timeout) {
         let (now, bytes) = (Instant::now(), counts.written.load(Ordering::Relaxed));
         let percent = if config.size_is_known() && expected > 0 {
-            format!("{}%", i128::from(bytes) * 100 / i128::from(expected))
+            format!("{}%", (i128::from(already) + i128::from(bytes)) * 100 / i128::from(expected))
         } else {
             "not".into()
         };
@@ -366,7 +368,7 @@ fn transfer(
         let (finished, done) = channel::<()>();
         if config.progress > 0 {
             let counts = &counts;
-            scope.spawn(move || report_progress(config, item.size - item.start, counts, &done));
+            scope.spawn(move || report_progress(config, item.size, item.start.max(0) as u64, counts, &done));
         }
         for stream in &session.links {
             scope.spawn(|| stop.guard(|| link::receive(stream, &wire, &pools.wire, link_check, &sent_sum, stop)));

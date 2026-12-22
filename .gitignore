@@ -15,3 +15,8 @@ __pycache__/
 /VERSION
 /keys/private/
 /build/
+# macOS packages and Finder files, wherever they are built
+*.dmg
+*.app/
+*.pkg
+.DS_Store

@@ -57,7 +57,7 @@ The first route that completes the encrypted handshake is kept for all streams. 
 
 | Setting | How |
 | --- | --- |
-| Streams | Starts with 8, 16, or 32 depending on the round trip. Doubles while that helps, then tries more or fewer from time to time. `-s` sets the most to use, 64 by default. |
+| Streams | Starts with 8, 16, or 32 depending on the round trip. Doubles while that helps. Then it keeps trying a few more or a few less, and keeps a change that makes the copy faster. Steps shrink while trials fail, down to one stream or 8%, and grow again while they succeed, up to half the streams. `-s` sets the most to use, 64 by default. |
 | Block size | 64 KiB to 1 MiB, about a quarter of a second of each stream. |
 | Compression | With `-c`, zstd level 0 to 9. Goes up while the network is the limit and down while streams wait for data. Data that does not compress is skipped. |
 

@@ -1,9 +1,11 @@
 //! Finds the number of streams that moves data fastest.
 //!
 //! It starts by doubling the streams while that clearly helps. From then on it
-//! occasionally tries more or fewer for a few rounds and keeps the change if
-//! the rate justifies it. Fewer streams win a tie, because they are fairer to
-//! other traffic. Trials that do not help become rarer.
+//! keeps trying a few more or a few less for some rounds, and keeps a change
+//! if the rate justifies it. Fewer streams win a tie, because they are fairer
+//! to other traffic. Steps get smaller while trials fail, so that it settles
+//! near the best number, and larger while they succeed, so that it follows a
+//! link that changes. Trials that do not help become rarer.
 
 /// Fewest and most rounds a rate is measured for, after one round to settle.
 const TRIAL: usize = 3;
@@ -13,6 +15,9 @@ const LONGEST_WAIT: usize = 24;
 /// A larger share of time without data to send means that the network is not
 /// what limits the copy, so the rate says nothing about the streams.
 const STARVED: f64 = 0.3;
+/// The largest and smallest step of a trial, as a share of the streams.
+const LARGEST_STEP: f64 = 0.5;
+const SMALLEST_STEP: f64 = 0.08;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Phase {
@@ -33,6 +38,7 @@ pub struct Tuner {
     outage: usize,
     patience: usize,
     upward: bool,
+    step: f64,
 }
 
 fn mean(rates: &[f64]) -> f64 {
@@ -53,7 +59,7 @@ impl Tuner {
     pub fn new(first: usize, most: usize) -> Tuner {
         Tuner {
             most, streams: first.clamp(1, most), phase: Phase::Start { before: 0.0 }, settling: true,
-            rates: Vec::new(), outage: 0, patience: SHORTEST_WAIT, upward: false,
+            rates: Vec::new(), outage: 0, patience: SHORTEST_WAIT, upward: false, step: LARGEST_STEP,
         }
     }
 
@@ -103,10 +109,12 @@ impl Tuner {
                 let before = mean(&self.rates[self.rates.len().saturating_sub(LONGEST_TRIAL)..]);
                 // Alternate, unless already at one end.
                 self.upward = if self.streams == self.most { false } else { !self.upward || self.streams == 1 };
+                // At least one stream more or less.
+                let change = ((self.streams as f64 * self.step).round() as usize).max(1);
                 let streams = if self.upward {
-                    (self.streams + self.streams.div_ceil(2)).min(self.most)
+                    (self.streams + change).min(self.most)
                 } else {
-                    (self.streams - self.streams / 3).max(1)
+                    self.streams.saturating_sub(change).max(1)
                 };
                 if streams == self.streams {
                     self.rates.clear();
@@ -120,10 +128,12 @@ impl Tuner {
                 let keep = if self.streams > from { rate > before * 1.06 } else { rate > before * 0.98 };
                 if keep {
                     self.patience = SHORTEST_WAIT;
+                    self.step = (self.step * 1.5).min(LARGEST_STEP);
                     // Try the same direction again next time.
                     self.upward = !self.upward;
                 } else {
                     self.patience = (self.patience * 2).min(LONGEST_WAIT);
+                    self.step = (self.step * 0.7).max(SMALLEST_STEP);
                 }
                 let streams = if keep { self.streams } else { from };
                 self.change(streams, Phase::Steady { wait: self.patience });
@@ -178,6 +188,55 @@ mod tests {
     fn harmful_streams_are_removed() {
         let (streams, _) = simulate(600, 0.05, 64, |n| 100.0 - n);
         assert!(streams < 8.0, "{streams}");
+    }
+
+    /// Like `simulate`, from a given start, with a link that can change. Returns
+    /// the streams of every round.
+    fn follow(rounds: usize, first: usize, most: usize, rate: impl Fn(usize, f64) -> f64) -> Vec<usize> {
+        let (mut tuner, mut state) = (Tuner::new(first, most), 7u64);
+        (0..rounds).map(|round| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let jitter = 1.0 + 0.1 * ((state >> 33) as f64 / (1u64 << 31) as f64 * 2.0 - 1.0);
+            let now = tuner.streams();
+            tuner.round(rate(round, now as f64) * jitter, 0.0);
+            now
+        }).collect()
+    }
+
+    fn average(streams: &[usize]) -> f64 {
+        streams.iter().sum::<usize>() as f64 / streams.len() as f64
+    }
+
+    /// Each stream adds speed up to a point, and more than that loses some.
+    fn peak(best: f64) -> impl Fn(f64) -> f64 {
+        move |n: f64| if n <= best { n } else { best - (n - best) * 0.3 }
+    }
+
+    #[test]
+    fn a_distant_link_can_get_more_than_it_starts_with() {
+        // The source starts with 32 streams on a long path.
+        let streams = follow(600, 32, 64, |_, n| peak(52.0)(n));
+        let late = average(&streams[300..]);
+        assert!(late > 42.0, "{late}");
+    }
+
+    #[test]
+    fn the_number_follows_a_changing_link() {
+        // Others start to use the link halfway, and leave room for fewer streams.
+        let streams = follow(1200, 16, 64, |round, n| if round < 600 { peak(40.0)(n) } else { peak(12.0)(n) });
+        let (before, after) = (average(&streams[400..600]), average(&streams[1000..]));
+        assert!(before > 30.0 && after < 18.0, "{before} {after}");
+        // And the other way.
+        let streams = follow(1200, 16, 64, |round, n| if round < 600 { peak(10.0)(n) } else { peak(48.0)(n) });
+        let (before, after) = (average(&streams[400..600]), average(&streams[1000..]));
+        assert!(before < 16.0 && after > 36.0, "{before} {after}");
+    }
+
+    #[test]
+    fn it_keeps_trying_other_numbers() {
+        let streams = follow(1200, 16, 64, |_, n| peak(30.0)(n));
+        let changes = streams[600..].windows(2).filter(|pair| pair[0] != pair[1]).count();
+        assert!(changes >= 4, "{changes} changes");
     }
 
     #[test]

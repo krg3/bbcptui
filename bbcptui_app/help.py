@@ -79,7 +79,7 @@ New copies    Start at once, or wait for F9.
 Folders       Stream sends small files as one tar archive and large ones with bbcp. Per file lets bbcp send everything, which shows progress for the whole folder and is fast if both sides have protocol 2.
 Compression   Saves time on slow links if the data compresses.
 Verify        In transit detects damage on the way. Full also compares SHA-256 sums of the files on both hosts afterwards.
-Streams       The most parallel connections. With protocol 2, bbcp finds the best number up to this.
+Streams       The most parallel connections. With protocol 2, bbcp keeps trying a few more or a few less during a copy, and keeps what is faster.
 Speed limit   Such as 10 for 10 MiB per second, or 500K. It applies to each copy that starts afterwards. Blank is unlimited.
 SSH agent     The socket of the agent that holds your keys, such as the one of a password manager. Blank lets SSH choose.
 

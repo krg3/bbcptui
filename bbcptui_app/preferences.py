@@ -157,7 +157,8 @@ class Preferences:
     folder_mode: str = "Stream"
     compression: bool = True
     verify: str = "In transit"
-    streams: int = 32
+    # The most. With protocol 2, bbcp finds the best number up to this.
+    streams: int = 64
     large_file_mib: int = 16
     agent_socket: str = ""
     limit_speed: bool = False

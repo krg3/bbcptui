@@ -61,7 +61,7 @@ It uses the toolkit of the desktop: Qt on KDE, LXQt, and macOS, and GTK on GNOME
 
 `make gui-env` installs Qt in `.venv` inside this folder. The app finds it there by itself.
 
-On a Mac, `make macos` builds a self-contained `bbcp.app` and a disk image in `dist`. It needs `rustup` and `zig`, or Docker, for the Linux builds that the app uploads to servers. The app runs on the same type of processor and at least the macOS version that the Python on the building Mac is made for. It is not signed by a registered developer, so on another Mac, right-click it and choose **Open** the first time, or allow it in System Settings under **Privacy & Security**.
+On a Mac, `make remote-bbcp macos` builds a self-contained `bbcp.app` and the disk image `dist/bbcptui-<version>-macos-<machine>.dmg`. Like the other packages, it is made from a commit, and takes its version from the names of the commits. `RELEASE=<version>` builds uncommitted changes for testing. The Linux builds that the app uploads to servers need `rustup` and `zig`, or Docker. The app runs on the same type of processor and at least the macOS version that the Python on the building Mac is made for. It is not signed by a registered developer, so on another Mac, right-click it and choose **Open** the first time, or allow it in System Settings under **Privacy & Security**.
 
 - **Transfers.** Double-click a file, drag it to the other list, or use **Upload** and **Download** from the context menu. These start at once. **Add Files to Queue** waits for **Process Queue** (Ctrl+P). **Pause Transfers** freezes the running copy, and continues it from there when you click it again. After a minute, bbcp is ended and started again on resume, so a long pause or a connection lost meanwhile does not fail the copy. Files that were sent are skipped, and a partial file continues where it was. bbcp keeps its notes for that in `~/.bbcp-restart` on servers. Before copying, the app compares the selection with the destination, with everything in folders, by names and sizes. It copies what is missing and leaves files of the same size alone. Files that are there in another size, or unfinished, are listed with a check for each: overwrite all, keep all, or choose one by one. Unfinished ones are checked already. You can also drop files from other programs on a list.
 - **Opening files.** **Open** in the context menu of a local file opens it with the application your desktop uses for that type of file.
@@ -167,7 +167,7 @@ Open **F11** to change how new copies are made. Each copy keeps the settings it 
 | Large files | **1**, **4**, **16**, **64**, or **256** MiB | 16 MiB |
 | Compression | **On** or **Off** | On |
 | Verify | **Off**, **In transit**, or **Full** | In transit |
-| Streams | **4**, **8**, **16**, **32**, or **64** | 32 |
+| Streams | **4**, **8**, **16**, **32**, or **64** | 64 |
 | Speed limit | A speed such as **10** (MiB/s) or **500K**, or blank | Unlimited |
 | SSH agent socket | A path, or blank to let SSH choose | Blank |
 
@@ -187,7 +187,7 @@ bbcp's recursive copy requests files one at a time and waits a network round tri
 
 **Verify.** In transit adds `-E c32c`, so bbcp checks every block with CRC32C and fails the transfer on a mismatch. Full does the same and then hashes every file with `sha256sum` on both hosts and compares the results. The queue shows **Verifying**, then **Verified** or **Verify failed**. A failed check lists the files that differ or are missing in the job's log. Both hosts need `sha256sum`, `find`, `sort`, and `xargs`.
 
-**Streams.** With protocol 2, this is the most parallel connections to use, and bbcp finds the best number by itself. With protocol 1, each transfer uses this many (`-s`) with a 4 MiB window each (`-w 4m`). bbcp's defaults of 4 streams and a 128 KiB window limit throughput on links with high round-trip time. On links that drop packets, each TCP connection slows sharply after a loss, so more streams recover much of the lost throughput. The kernel can cap the window at `net.core.rmem_max` and `net.core.wmem_max`.
+**Streams.** With protocol 2, this is the most parallel connections to use. bbcp starts with 8, 16, or 32, depending on how far away the server is, and keeps trying a few more or a few less during the copy. It keeps a change if the copy gets faster, so it follows a link that gets busier or quieter. Copies through ssh use at most 8. With protocol 1, each transfer uses this many (`-s`) with a 4 MiB window each (`-w 4m`). bbcp's defaults of 4 streams and a 128 KiB window limit throughput on links with high round-trip time. On links that drop packets, each TCP connection slows sharply after a loss, so more streams recover much of the lost throughput. The kernel can cap the window at `net.core.rmem_max` and `net.core.wmem_max`.
 
 ## Versions
 

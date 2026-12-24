@@ -218,6 +218,10 @@ pub struct Offer {
     pub most_streams: usize,
     /// The ways to connect that may be used. See `v2::route`.
     pub routes: u8,
+    /// The route that worked last time between these hosts, or 0.
+    pub preferred: u8,
+    /// The listener takes streams that arrive before the control connection.
+    pub early: bool,
 }
 
 /// Starts the token when an offer follows the arguments. To bbcp 17.12 it is
@@ -227,8 +231,8 @@ const OFFER_TOKEN: &str = "v2-";
 impl Offer {
     pub fn encode(&self) -> Vec<u8> {
         format!(
-            "v2 {} {} {} {} {}\n", crate::checksum::hex(&self.key), u8::from(self.peer_ready),
-            u8::from(self.required), self.most_streams, self.routes
+            "v2 {} {} {} {} {} {} {}\n", crate::checksum::hex(&self.key), u8::from(self.peer_ready),
+            u8::from(self.required), self.most_streams, self.routes, self.preferred, u8::from(self.early)
         ).into_bytes()
     }
 
@@ -245,6 +249,8 @@ impl Offer {
             most_streams: integer(fields.next()?, 10).filter(|count| (1..=MAX_STREAMS).contains(count))? as usize,
             // A control process without this cannot help with other routes.
             routes: fields.next().and_then(|routes| integer(routes, 10)).map_or(DIRECT, |routes| routes as u8 & ANY),
+            preferred: fields.next().and_then(|route| integer(route, 10)).map_or(0, |route| route as u8 & ANY),
+            early: fields.next() == Some(b"1"),
         })
     }
 }
@@ -991,7 +997,7 @@ mod tests {
     fn agent(config: &Config, role: Role) -> Config {
         let mut text = config.agent_options().unwrap();
         text.extend(b" -H host:5031\n/data/file\n\0");
-        text.extend(Offer { key: [7; 32], peer_ready: true, required: false, most_streams: 9, routes: 6 }.encode());
+        text.extend(Offer { key: [7; 32], peer_ready: true, required: false, most_streams: 9, routes: 6, preferred: 2, early: true }.encode());
         Config::for_agent(role, &mut text.as_slice()).unwrap()
     }
 
@@ -1033,9 +1039,23 @@ mod tests {
         assert_eq!(sink.base.as_deref(), Some(b"/my dir/".as_slice()));
         assert_eq!(sink.callback, Some(("host".into(), 5031)));
         assert_eq!(sink.token, config.token);
-        assert_eq!(sink.offer, Some(Offer { key: [7; 32], peer_ready: true, required: false, most_streams: 9, routes: 6 }));
+        assert_eq!(sink.offer, Some(Offer { key: [7; 32], peer_ready: true, required: false, most_streams: 9, routes: 6, preferred: 2, early: true }));
         assert_eq!(sink.checks, config.checks);
         assert_eq!(sink.target.unwrap().path, b"/data/file");
+    }
+
+    #[test]
+    fn offers_of_other_versions() {
+        let key = "07".repeat(32);
+        // Before routes, and before the preferred route.
+        let old = Offer::decode(format!("v2 {key} 1 0 9\n").as_bytes()).unwrap();
+        assert_eq!((old.routes, old.preferred), (crate::v2::route::DIRECT, 0));
+        let old = Offer::decode(format!("v2 {key} 1 0 9 7\n").as_bytes()).unwrap();
+        assert_eq!((old.routes, old.preferred), (7, 0));
+        // A later version can add fields.
+        assert!(!old.early);
+        let new = Offer::decode(format!("v2 {key} 1 0 9 7 4 1 something\n").as_bytes()).unwrap();
+        assert_eq!((new.routes, new.preferred, new.early), (7, 4, true));
     }
 
     #[test]

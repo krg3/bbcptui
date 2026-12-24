@@ -20,6 +20,7 @@ use crate::msg::{self, fail, io_fail, say, show, Fail, Res};
 use crate::net::{own_name, words};
 use crate::relay::{self, Place};
 use crate::sys;
+use crate::v2::memory::{self, Memory};
 use crate::v2::route::DIRECT;
 
 /// How long the second agent may take to report its side of a failure.
@@ -179,7 +180,7 @@ impl Agent {
                     };
                     return Ok(Callback {
                         port, host, protocol_2: rest.ends_with(&[b"Proto:", b"2"]),
-                        routes: rest.contains(&&b"Routes:"[..]),
+                        routes: rest.contains(&&b"Routes:"[..]), early: rest.contains(&&b"Early:"[..]),
                     });
                 }
             }
@@ -208,6 +209,8 @@ struct Callback {
     protocol_2: bool,
     /// It can also connect in the ways of `v2::route`.
     routes: bool,
+    /// It takes streams before the control connection.
+    early: bool,
 }
 
 /// Passes requests of the connecting agent on, if it cannot reach the listener.
@@ -219,7 +222,11 @@ struct Helper<'a> {
     port: u16,
     /// Where the listener finds the other agent. `-` is where its login came from.
     host: String,
-    used: bool,
+    /// Connections made through ssh so far.
+    relays: u32,
+    /// Where routes are remembered, and the name of this pair of hosts there.
+    memory: &'a Memory,
+    key: Option<String>,
 }
 
 impl Helper<'_> {
@@ -236,7 +243,16 @@ impl Helper<'_> {
                 let Ok(port) = show(port).parse() else { return };
                 self.tell("ssh");
                 let [far, near] = self.places.clone();
-                relay::join([(far, self.port), (near, port)], !std::mem::replace(&mut self.used, true));
+                // The control connection and the first stream use the login
+                // that is there, so that the copy starts without waiting for
+                // another. The other streams get logins of their own.
+                relay::join([(far, self.port), (near, port)], self.relays < 2);
+                self.relays += 1;
+            }
+            [b"Route:", route] => {
+                if let (Some(key), Ok(route)) = (&self.key, show(route).parse()) {
+                    self.memory.remember(key, route);
+                }
             }
             _ => {}
         }
@@ -357,12 +373,16 @@ fn wait(agents: [&Agent; 2]) -> Res<()> {
 }
 
 /// Copy files that are all on one host.
-fn copy(config: &Config, sources: &[Operand], options: &[u8], log: &mut Option<Log>, reports: &mut Reports) -> Res<Totals> {
+fn copy(
+    config: &Config, sources: &[Operand], options: &[u8], log: &mut Option<Log>, reports: &mut Reports, memory: &Memory,
+) -> Res<Totals> {
     let target = std::slice::from_ref(config.target.as_ref().expect("checked on the command line"));
     let source_end = (Role::Source, sources, config.source_ipv4);
     let sink_end = (Role::Sink, target, config.sink_ipv4);
     // The first agent listens and the second connects to it.
     let (first, second) = if config.reverse { (source_end, sink_end) } else { (sink_end, source_end) };
+    let key = memory::key(first.1[0].host.as_deref(), second.1[0].host.as_deref());
+    let preferred = key.as_deref().map_or(0, |key| memory.recall(key));
 
     let mut listener = Agent::start(config, first.0, &first.1[0], log.as_mut())?;
     let mut offer = match config.only_protocol_1() {
@@ -370,13 +390,14 @@ fn copy(config: &Config, sources: &[Operand], options: &[u8], log: &mut Option<L
         // Every pair of agents gets its own key.
         None => Some(Offer {
             key: sys::random_bytes()?, peer_ready: false, required: config.protocol == Some(2),
-            most_streams: config.most_streams, routes: config.routes,
+            most_streams: config.most_streams, routes: config.routes, preferred, early: false,
         }),
     };
     listener.send_arguments(options, first.2, "none:0", first.1, offer.as_ref())?;
-    let Callback { port, host: advertised, protocol_2: ready, routes } = listener.callback()?;
+    let Callback { port, host: advertised, protocol_2: ready, routes, early } = listener.callback()?;
     if let Some(offer) = &mut offer {
         offer.peer_ready = ready;
+        offer.early = early;
         if !routes {
             offer.routes = DIRECT;
         }
@@ -417,7 +438,7 @@ fn copy(config: &Config, sources: &[Operand], options: &[u8], log: &mut Option<L
     thread::scope(|scope| {
         let [one, two] = &mut outputs;
         let (from_sink, from_source) = if sink_first { (one, two) } else { (two, one) };
-        let helper = Helper { listener: &listener.input, places, port, host: other, used: false };
+        let helper = Helper { listener: &listener.input, places, port, host: other, relays: 0, memory, key };
         let (for_sink, for_source) = if sink_first { (None, Some(helper)) } else { (Some(helper), None) };
         let totals = scope.spawn(|| read_totals(from_sink, &sink_name, reports, for_sink));
         scope.spawn(|| {
@@ -435,10 +456,12 @@ pub fn run(config: &Config) -> Res<()> {
     let options = config.agent_options()?;
     let mut reports = Reports::open(config)?;
     let mut log = Log::open(config)?;
+    // Before any thread starts.
+    let memory = Memory::open();
     let mut totals = Totals { files: 0, bytes: 0 };
     let mut result = Ok(());
     for group in config.sources.chunk_by(|a, b| (&a.user, &a.host) == (&b.user, &b.host)) {
-        match copy(config, group, &options, &mut log, &mut reports) {
+        match copy(config, group, &options, &mut log, &mut reports, &memory) {
             Ok(added) => {
                 totals.files += added.files;
                 totals.bytes = totals.bytes.saturating_add(added.bytes);
@@ -455,6 +478,7 @@ pub fn run(config: &Config) -> Res<()> {
             msg::rate(totals.bytes as f64, clock.elapsed().as_secs_f64())
         ));
     }
+    relay::stop_all();
     if let Some(log) = log {
         log.finish();
     }

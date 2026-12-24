@@ -108,13 +108,34 @@ File contents travel over bbcp's own connections, not through ssh. They are encr
 1. Both sides connect to each other at the same moment, which the firewall takes for an outgoing connection. This is as fast as an open port, and works with most firewalls and many routers.
 2. If that fails too, the data goes through up to eight SSH connections. This works wherever you can log in, but is usually slower.
 
-This adds a few seconds to the start of a copy. Both sides need a recent bbcp. The log says if a server has an older one. **Server > Update bbcp on Server** in the window, or **Shift+U** in the terminal version, puts the one that comes with the app there and keeps the old file as `~/.bbcp.old`.
+This adds a few seconds to the start of the first copy. bbcp remembers for a week which way worked between two hosts, so the next copies start with it at once, while still trying the open port in case it has been opened since. The notes are in `~/.local/state/bbcp/routes`. Both sides need a recent bbcp. The log says if a server has an older one. **Server > Update bbcp on Server** in the window, or **Shift+U** in the terminal version, puts the one that comes with the app there and keeps the old file as `~/.bbcp.old`.
 
 If bbcp reports insufficient space, check the free blocks and inodes of the destination with `df -h` and `df -i` on that host.
 
 ## Settings
 
 Settings, sites, and bookmarks are in `~/.config/bbcptui/bbcptui.conf`. Change settings with **F11**. The themes are Blue, Dracula, and Solarized.
+
+## From the command line
+
+`bbcpcli` copies like scp, without a window or the terminal interface:
+
+```sh
+bbcpcli big.iso user@host:/srv/isos/
+bbcpcli -r photos prod:backup/          # prod: a site saved in the app
+bbcpcli 'user@host:logs/*.gz' .
+bbcpcli user@host:/data/a.bin other@box:/data/  # from server to server
+```
+
+It shows one line with the percentage, the speed, and the time left, and prints only problems when it is not in a terminal. Paths on a server start in the home folder, and `~` and wildcards work there. Files that are there are replaced, unless you pass `-n`. A copy that stopped continues where it was when you run it again.
+
+Sites saved in the app work by name, with their port and key. What you leave out comes from the app's settings: the number of streams, compression, and checks. `-s`, `-C`, `-E`, `-l` (a speed such as `50M`, not Kbit/s as with scp), `-P` (the ssh port), and `-i` (a key) change them for one copy. Like the app, it puts bbcp on servers that do not have it.
+
+Logins stay open for ten minutes, in `/tmp/bbcpcli-<uid>`, so the next copy to the same server does not log in again. `bbcpcli --help` lists all options. In the Mac app, run `/Applications/bbcp.app/Contents/MacOS/bbcp --cli`, or link to that program under the name `bbcpcli`:
+
+```sh
+sudo ln -s /Applications/bbcp.app/Contents/MacOS/bbcp /usr/local/bin/bbcpcli
+```
 
 ## Watched folders
 

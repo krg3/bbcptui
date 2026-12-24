@@ -116,7 +116,7 @@ pub fn run(config: &Config, channel: Channel) -> Res<()> {
         Ok(target) => target,
         Err(failure) => return refuse(channel, failure),
     };
-    let Channel { writer, reader, joined, opener } = channel;
+    let Channel { writer, reader, joined, opener, .. } = channel;
     let peer = reader.stream().peer_addr().map_or_else(|_| "peer".into(), |peer| peer.ip().to_canonical().to_string());
     let sink = Arc::new(Sink {
         config: config.clone(),

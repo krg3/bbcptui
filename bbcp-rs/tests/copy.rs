@@ -533,11 +533,20 @@ impl Proxy {
 
 /// Copy `src` with the source connecting to the sink through a proxy.
 fn copy_through(dir: &Dir, options: &[&str], fate: impl Fn(usize) -> Fate + Send + 'static) -> (i32, String, Proxy) {
+    copy_through_with(dir, options, true, fate)
+}
+
+/// Without `early`, the sink seems to be one that takes no streams before the
+/// control connection, which is then the first connection.
+fn copy_through_with(
+    dir: &Dir, options: &[&str], early: bool, fate: impl Fn(usize) -> Fate + Send + 'static,
+) -> (i32, String, Proxy) {
     let port_file = dir.0.join("port");
     let proxy = Proxy::start(port_file.clone(), fate);
+    let hide = if early { "" } else { "rest=$(echo \"$rest\" | sed 's/Early: 1 //')\n" };
     let script = dir.write("divert", format!(
         "#!/bin/sh\n{NEW} SNK | while read -r code label port rest; do\n\
-         if [ \"$label\" = Port: ]; then echo \"$port\" > '{}'; port={}; fi\n\
+         if [ \"$label\" = Port: ]; then echo \"$port\" > '{}'; port={}; {hide}fi\n\
          echo \"$code $label $port $rest\"\ndone\n", port_file.display(), proxy.port
     ).as_bytes());
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
@@ -585,7 +594,8 @@ fn lost_streams_are_replaced() {
 fn losing_the_control_stream_ends_the_copy() {
     let dir = Dir::with("2");
     dir.write("src/large", &data(60_000_000));
-    let (code, text, _) = copy_through(&dir, &["-x", "10m"], |at| if at == 0 { Fate::Cut(260) } else { Fate::Pass });
+    let (code, text, _) =
+        copy_through_with(&dir, &["-x", "10m"], false, |at| if at == 0 { Fate::Cut(260) } else { Fate::Pass });
     assert_ne!(code, 0);
     assert!(text.contains("was lost"), "{text}");
     assert!(!dir.exists("dst/src/large") && !dir.exists("dst/src/large.bbcp-part"));

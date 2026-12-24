@@ -256,12 +256,36 @@ pub struct Found {
     pub stream: io::Result<TcpStream>,
 }
 
+/// A flag that threads can wait for.
+type Signal = Arc<(Mutex<bool>, Condvar)>;
+
+fn signal(on: bool) -> Signal {
+    Arc::new((Mutex::new(on), Condvar::new()))
+}
+
+fn raise(signal: &Signal) {
+    *signal.0.lock().unwrap() = true;
+    signal.1.notify_all();
+}
+
+/// Wait until the flag is up or the time is over.
+fn await_signal(signal: &Signal, limit: Duration) {
+    let up = signal.0.lock().unwrap();
+    drop(signal.1.wait_timeout_while(up, limit, |up| !*up));
+}
+
 /// Try the allowed routes, the fastest first. Each success is sent, and one
 /// failure for every route. Dropping the receiver ends the search.
-pub fn search(config: &Config, tuning: &Tuning, routes: u8) -> Search {
+///
+/// `preferred` is the route that worked last time between these hosts. It
+/// starts at once, alongside the direct connection, which wins if the port is
+/// open by now.
+pub fn search(config: &Config, tuning: &Tuning, routes: u8, preferred: u8) -> Search {
     let (sender, found) = channel();
     let stop = Arc::new(AtomicBool::new(false));
-    let refused = Arc::new((Mutex::new(routes & DIRECT == 0), Condvar::new()));
+    let refused = signal(routes & DIRECT == 0);
+    let punch_failed = signal(routes & PUNCH == 0);
+    let preferred = preferred & routes & !DIRECT;
     let run = |route: u8, work: Attempt| {
         let (config, tuning, sender, stop) = (config.clone(), tuning.clone(), sender.clone(), stop.clone());
         thread::spawn(move || {
@@ -275,28 +299,36 @@ pub fn search(config: &Config, tuning: &Tuning, routes: u8) -> Search {
         let refused = refused.clone();
         run(DIRECT, Box::new(move |config, tuning, _| {
             let result = try_connect(config, tuning);
-            *refused.0.lock().unwrap() = true;
-            refused.1.notify_all();
+            // A connection that works ends the search once it has logged in.
+            // Only a failure lets the other routes start early.
+            if result.is_err() {
+                raise(&refused);
+            }
             result
         }));
     }
-    // Until the direct connection had its chance.
-    let wait = Arc::new(move || {
-        let failed = refused.0.lock().unwrap();
-        drop(refused.1.wait_timeout_while(failed, HEAD_START, |failed| !*failed));
-    });
     if routes & PUNCH != 0 {
-        let wait = wait.clone();
+        let (refused, punch_failed) = (refused.clone(), punch_failed.clone());
         run(PUNCH, Box::new(move |config, tuning, stop| {
-            wait();
-            punch(config, tuning, stop)
+            // Until the direct connection had its chance.
+            if preferred != PUNCH {
+                await_signal(&refused, HEAD_START);
+            }
+            let result = punch(config, tuning, stop);
+            if result.is_err() {
+                raise(&punch_failed);
+            }
+            result
         }));
     }
     if routes & SSH != 0 {
+        let refused = refused.clone();
         run(SSH, Box::new(move |_, _, stop| {
-            wait();
-            if routes & PUNCH != 0 {
-                thread::sleep(PATIENCE);
+            if preferred != SSH {
+                await_signal(&refused, HEAD_START);
+                // Also until the other side had its chance to answer, unless
+                // that has failed already.
+                await_signal(&punch_failed, PATIENCE);
             }
             if stop.load(Ordering::SeqCst) {
                 return Err(io::ErrorKind::Interrupted.into());
@@ -304,17 +336,24 @@ pub fn search(config: &Config, tuning: &Tuning, routes: u8) -> Search {
             through_ssh()
         }));
     }
-    Search { found, stop }
+    Search { found, stop, refused }
 }
 
 pub struct Search {
     found: Receiver<Found>,
     stop: Arc<AtomicBool>,
+    refused: Signal,
 }
 
 impl Search {
     pub fn next(&self, limit: Duration) -> Result<Found, RecvTimeoutError> {
         self.found.recv_timeout(limit)
+    }
+
+    /// The direct connection was made but could not log in, so the other
+    /// routes need not wait for it.
+    pub fn direct_failed(&self) {
+        raise(&self.refused);
     }
 
     /// Keep this route for the streams that follow.
@@ -324,6 +363,11 @@ impl Search {
         debug!("connected {}", name(route));
         if config.verbose && route != DIRECT {
             crate::msg::say("Route", format_args!("Connected {}.", name(route)));
+        }
+        // For the control process, which remembers it for next time. One
+        // that offers no other routes would not know this request.
+        if config.offer.as_ref().is_some_and(|offer| offer.routes != DIRECT) {
+            request(format_args!("Route: {route}"));
         }
     }
 }

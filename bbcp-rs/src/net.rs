@@ -309,7 +309,7 @@ impl Listener {
         let host = own_name(config.no_dns, config.ipv4);
         let host = if host == "localhost" { String::new() } else { format!(" Host: {host}") };
         let protocol = if config.offer.is_some() { " Proto: 2" } else { "" };
-        let routes = if config.offer.is_some() { crate::v2::route::ANNOUNCEMENT } else { "" };
+        let routes = if config.offer.is_some() { [crate::v2::route::ANNOUNCEMENT, crate::v2::EARLY].concat() } else { String::new() };
         // Older versions look for the protocol at the end.
         println!("200 Port: {}{host}{routes}{protocol}", self.port);
     }

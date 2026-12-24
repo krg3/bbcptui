@@ -61,7 +61,7 @@ Connections use ssh, with your own keys, configuration, and known hosts. A site 
 
 Servers need GNU find for browsing. If a Linux server has no bbcp, the app uploads one as ~/.bbcp. It updates a ~/.bbcp that it put there when it has a newer one, and keeps the old one as ~/.bbcp.old. It never replaces a newer bbcp, or one that somebody else put there. Each time it connects, it checks that ~/.bbcp is still the file it uploaded. Run "make remote-bbcp" once to build the programs it uploads.
 
-File contents travel directly between the two bbcp programs. They are encrypted if both have version 2 of the protocol. If a firewall blocks them, both sides connect to each other at the same moment, and if that fails as well, the data goes through ssh. Both sides need a recent bbcp for that. The log warns about copies that are not.
+File contents travel directly between the two bbcp programs. They are encrypted if both have version 2 of the protocol. If a firewall blocks them, both sides connect to each other at the same moment, and if that fails as well, the data goes through ssh. bbcp remembers which way worked for each server, so later copies start at once. Both sides need a recent bbcp for that. The log warns about copies that are not.
 
 WATCHED FOLDERS
 
@@ -72,6 +72,10 @@ A file is sent when it has not changed for some seconds. With Move, it is delete
 Nobody can answer questions in the background. Connect to a server here once, so that ssh knows it, and use a key without a passphrase or one that an agent has unlocked. Press N for reports by email or through other services.
 
 The command bbcptui-watch does all of this too.
+
+COMMAND LINE
+
+bbcpcli copies like scp, without this interface: bbcpcli file user@host:/folder/. It uses the sites and settings of this app. See bbcpcli --help.
 
 OPTIONS
 

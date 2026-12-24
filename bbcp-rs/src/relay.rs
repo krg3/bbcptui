@@ -8,6 +8,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::thread;
 
 use crate::debug;
@@ -76,10 +77,28 @@ impl Closer {
                 let _ = stream.shutdown(Shutdown::Both);
             }
             Closer::Process(child) => {
+                forget(child);
                 let _ = child.kill();
                 let _ = child.wait();
             }
         }
+    }
+}
+
+/// The ssh processes that are running and not reaped yet, so their ids are
+/// still theirs.
+static LIVE: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// Before reaping a process.
+fn forget(child: &Child) {
+    LIVE.lock().unwrap().retain(|&pid| pid != child.id());
+}
+
+/// End the logins that are still starting or open when the copy is over.
+/// Streams that were asked for late would otherwise log in for nothing.
+pub fn stop_all() {
+    for pid in LIVE.lock().unwrap().drain(..) {
+        crate::sys::terminate(pid);
     }
 }
 
@@ -88,15 +107,15 @@ impl Closer {
 static SHARE: AtomicBool = AtomicBool::new(false);
 
 impl Place {
-    fn open(&self, port: u16, first: bool) -> io::Result<Ends> {
+    fn open(&self, port: u16, shared: bool) -> io::Result<Ends> {
         let Some(command) = &self.command else {
             let stream = connect(port)?;
             return Ok((Box::new(stream.try_clone()?), Box::new(stream.try_clone()?), Closer::Stream(stream)));
         };
         let is_ssh = command[0] == b"ssh" || command[0].ends_with(b"/ssh");
-        // Streams in one ssh connection would share the speed of one. The
-        // first one only carries messages, and should not wait for a login.
-        if is_ssh && !first && !SHARE.load(Ordering::SeqCst) {
+        // Streams in one ssh connection would share the speed of one. Those
+        // that start the copy should not wait for a login.
+        if is_ssh && !shared && !SHARE.load(Ordering::SeqCst) {
             let mut own = command.clone();
             // ssh uses the first value of an option. Nobody can answer questions.
             own.splice(1..1, [&b"-oControlPath=none"[..], b"-oBatchMode=yes"].map(<[u8]>::to_vec));
@@ -118,12 +137,15 @@ fn start(command: &[Vec<u8>], port: u16, quiet: bool) -> io::Result<Ends> {
         .args(command[1..].iter().map(|word| OsStr::from_bytes(word))).args(["RLY", &port.to_string()])
         .stdin(Stdio::piped()).stdout(Stdio::piped())
         .stderr(if quiet { Stdio::null() } else { Stdio::inherit() }).spawn()?;
+    LIVE.lock().unwrap().push(child.id());
     let (input, output) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"));
     let mut output = BufReader::with_capacity(BUFFER, output);
     let mut line = Vec::new();
     loop {
         line.clear();
-        if output.read_until(b'\n', &mut line)? == 0 {
+        let read = output.read_until(b'\n', &mut line);
+        if !matches!(read, Ok(1..)) {
+            forget(&child);
             let _ = child.kill();
             let _ = child.wait();
             return Err(io::Error::other("the other end did not start"));
@@ -135,11 +157,12 @@ fn start(command: &[Vec<u8>], port: u16, quiet: bool) -> io::Result<Ends> {
 }
 
 /// Join a port on one host with a port on another, in the background.
-pub fn join(ends: [(Place, u16); 2], first: bool) {
+/// `shared` uses the login that the command reuses, if it does.
+pub fn join(ends: [(Place, u16); 2], shared: bool) {
     thread::spawn(move || {
         let mut open = Vec::new();
         for (place, port) in ends {
-            match place.open(port, first) {
+            match place.open(port, shared) {
                 Ok(end) => open.push(end),
                 Err(error) => {
                     debug!("connection through ssh: {error}");

@@ -39,6 +39,7 @@
     <binary>bbcptui</binary>
     <binary>bbcptui-gui</binary>
     <binary>bbcptui-watch</binary>
+    <binary>bbcpcli</binary>
   </provides>
 
   <categories>

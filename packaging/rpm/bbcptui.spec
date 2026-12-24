@@ -53,7 +53,7 @@ The package includes its own bbcp, and puts it on servers that lack it.
 
 %prep
 %autosetup
-sed -i '1c#!%{python_bin}' bbcptui bbcptui-gui bbcptui-watch
+sed -i '1c#!%{python_bin}' bbcptui bbcptui-gui bbcptui-watch bbcpcli
 
 %build
 # The source has static builds of bbcp-rs, from `make remote-bbcp`.
@@ -73,6 +73,7 @@ test "$("%{buildroot}%{_prefix}/lib/%{name}/bbcp" -#)" = 17.12.00.00.0.3-%{versi
 %{_bindir}/bbcptui
 %{_bindir}/bbcptui-gui
 %{_bindir}/bbcptui-watch
+%{_bindir}/bbcpcli
 %{_datadir}/applications/bbcptui.desktop
 %{_metainfodir}/io.github.krg3.bbcptui.metainfo.xml
 %{_datadir}/icons/hicolor/scalable/apps/bbcptui.svg
@@ -80,6 +81,7 @@ test "$("%{buildroot}%{_prefix}/lib/%{name}/bbcp" -#)" = 17.12.00.00.0.3-%{versi
 %{_prefix}/lib/%{name}/bbcptui
 %{_prefix}/lib/%{name}/bbcptui-gui
 %{_prefix}/lib/%{name}/bbcptui-watch
+%{_prefix}/lib/%{name}/bbcpcli
 %{_prefix}/lib/%{name}/bbcp
 %{_prefix}/lib/%{name}/VERSION
 %{_prefix}/lib/%{name}/remote-bbcp/

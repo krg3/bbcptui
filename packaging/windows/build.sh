@@ -100,7 +100,7 @@ BBCPTUI_ICON="$work/bbcptui.ico" BBCPTUI_VERSION="$RELEASE" \
 # What gets installed.
 stage=$work/bbcptui
 mkdir -p "$stage/python" "$stage/app/remote-bbcp" "$stage/licenses"
-for program in bbcptui bbcptui-ssh bbcptui-watch; do
+for program in bbcptui bbcptui-ssh bbcptui-watch bbcpcli; do
     cp "$CARGO_TARGET_DIR/$target/release/$program.exe" "$stage/"
 done
 cp "$work/bbcptui.ico" "$stage/"

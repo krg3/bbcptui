@@ -1,8 +1,14 @@
 """Where the Mac app starts. PyInstaller packs everything that this needs."""
 
+import os
 import sys
 
-if sys.argv[1:2] == ["--watcher"]:
+if sys.argv[1:2] == ["--cli"] or os.path.basename(sys.argv[0]) == "bbcpcli":
+    # Copies like scp, also through a link called bbcpcli.
+    from bbcptui_app.cli import main
+
+    main(sys.argv[2:] if sys.argv[1:2] == ["--cli"] else sys.argv[1:])
+elif sys.argv[1:2] == ["--watcher"]:
     # The same program also watches folders in the background.
     from bbcptui_app.watch import main
 

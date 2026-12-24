@@ -140,7 +140,7 @@ fn lost(error: &io::Error) -> Fail {
 }
 
 pub fn run(config: &Config, channel: Channel, items: Res<Vec<Item>>) -> Res<()> {
-    let Channel { mut writer, reader, joined, opener } = channel;
+    let Channel { mut writer, reader, joined, opener, round_trip, early } = channel;
     let items = match items {
         Ok(items) => items,
         Err(failure) => {
@@ -182,7 +182,8 @@ pub fn run(config: &Config, channel: Channel, items: Res<Vec<Item>>) -> Res<()> 
         joined: AtomicUsize::new(0),
         block: AtomicUsize::new(FIRST_BLOCK),
         level: AtomicI32::new(config.compression as i32),
-        stats: Stats { round_trip: AtomicU64::new(u64::MAX), ..Stats::default() },
+        // The handshake took about a round trip. Pings measure it better later.
+        stats: Stats { round_trip: AtomicU64::new(round_trip.as_micros() as u64), ..Stats::default() },
         files: Mutex::default(),
         stream: Mutex::new(None),
         pace: Mutex::new(Pace::new(config.rate_limit)),
@@ -217,7 +218,7 @@ pub fn run(config: &Config, channel: Channel, items: Res<Vec<Item>>) -> Res<()> 
             }
         }));
     }
-    spawn(Box::new(move |source| source.monitor(opener)));
+    spawn(Box::new(move |source| source.monitor(opener, early)));
 
     let result = source.wait();
     if let Err(Fail(code)) = result {
@@ -662,18 +663,12 @@ impl Source {
         }
     }
 
-    fn monitor(&self, opener: Option<Opener>) {
+    /// `early` streams were opened without being asked, when the control
+    /// connection was made.
+    fn monitor(&self, opener: Option<Opener>, early: usize) {
         let limit = (self.config.time_limit > 0).then(|| Duration::from_secs(self.config.time_limit));
         self.send(Message::Ping(self.now()));
-        let round_trip = loop {
-            if let Some(round_trip) = self.round_trip() {
-                break round_trip;
-            }
-            if self.started.elapsed() > SILENCE_LIMIT {
-                return self.end(fail(PEER_GONE, "Source", "The other side does not answer."));
-            }
-            thread::sleep(Duration::from_millis(1));
-        };
+        let round_trip = self.round_trip().unwrap_or_default();
         // The longer the path, the more each lost packet slows a stream.
         let first = match round_trip.as_millis() {
             0..20 => 8,
@@ -683,13 +678,25 @@ impl Source {
         let mut tuner = Tuner::new(first, most_links(&self.config));
         self.active.store(tuner.streams(), Ordering::SeqCst);
         debug!("round trip {round_trip:?}, starting with {} links", tuner.streams());
-        // When each link that was asked for was asked for.
-        let mut pending: VecDeque<Instant> = VecDeque::new();
+        // When each link that was asked for was asked for. An older peer
+        // opens none by itself, so those it should have opened are asked for
+        // again soon.
+        let asked = if opener.is_some() {
+            Instant::now()
+        } else {
+            let grace = (round_trip * 4).max(Duration::from_secs(1));
+            Instant::now().checked_sub(LINK_WAIT.saturating_sub(grace)).unwrap_or_else(Instant::now)
+        };
+        let mut pending: VecDeque<Instant> = std::iter::repeat_n(asked, early).collect();
         let mut last_link = Instant::now();
-        let mut last_ping: Option<Instant> = None;
+        let mut last_ping = Some(Instant::now());
         let mut round = Round::start(self);
+        let mut at_once = true;
         loop {
-            thread::sleep(Duration::from_millis(50));
+            // The first look is at once, to ask for the streams still missing.
+            if !std::mem::take(&mut at_once) {
+                thread::sleep(Duration::from_millis(50));
+            }
             round.samples += 1;
             round.waiting += self.stats.waiting.load(Ordering::Relaxed).min(round.active);
             if limit.is_some_and(|limit| self.started.elapsed() > limit) {

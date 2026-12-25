@@ -1,3 +1,19 @@
+bbcptui (3.3+1) forky; urgency=medium
+
+  * bbcpcli, a command that copies like scp, without a window or the
+    terminal interface: bbcpcli big.iso user@host:/srv/isos/, -r for
+    folders, sites saved in the app by name, wildcards on servers, and
+    copies from server to server. Logins stay open for ten minutes.
+  * bbcp remembers for a week which route worked between two hosts, so the
+    next copies start with it at once, and opens its streams sooner.
+  * The progress of a copy that continues counts what had already arrived
+    (3.2).
+  * Encrypted copies use up to 64 streams, start with 8, 16 or 32 by the
+    distance to the server, and adjust them during the copy; at most 8
+    through ssh (3.0).
+
+ -- Kyle Grablander <kyle.grablander@gmail.com>  Fri, 25 Dec 2026 12:32:57 +0700
+
 bbcptui (2.9+1) forky; urgency=medium
 
   * Windows: a smaller installer, with only the parts of Qt that the window

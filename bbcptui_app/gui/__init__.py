@@ -53,7 +53,7 @@ def load(order):
 def choose(wanted=None):
     """Find a toolkit, or stop with an explanation."""
     if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-        sys.exit("bbcptui: there is no graphical display here. Start it without --gui for the terminal version.")
+        sys.exit("bbcptui: there is no graphical display here. Run bbcp-tui for the terminal version.")
     module, problems = load([wanted] if wanted else preference(os.environ, sys.platform))
     if module:
         return module
@@ -61,5 +61,5 @@ def choose(wanted=None):
     # `make gui-env` puts Qt there. Compare folders, because the program in
     # a virtual environment is only a link.
     if private.exists() and Path(sys.prefix).resolve() != (ROOT / ".venv").resolve():
-        os.execv(private, [str(private), str(ROOT / "bbcptui"), *sys.argv[1:]])
+        os.execv(private, [str(private), str(ROOT / "bbcp-tui"), *sys.argv[1:]])
     sys.exit(f"bbcptui: {INSTALL}\n\nDetails: {'; '.join(problems)}")

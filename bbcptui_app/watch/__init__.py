@@ -7,7 +7,9 @@ import logging
 import logging.handlers
 import os
 import signal
+import subprocess
 import sys
+from contextlib import suppress
 
 from .. import debug, system
 from ..panel import format_size
@@ -34,16 +36,16 @@ def run(arguments):
         private = service.ROOT / ".venv" / "bin" / "python"
         if private.exists() and os.path.realpath(sys.prefix) != os.path.realpath(service.ROOT / ".venv"):
             os.execv(private, [str(private), *sys.argv])
-        sys.exit(f"bbcptui-watch: {MISSING}")
+        sys.exit(f"bbcp-watch: {MISSING}")
     from .. import find_binary
     from .daemon import LOG, Daemon, Stop
 
     binary = find_binary(arguments.bbcp)
     if not binary:
-        sys.exit("bbcptui-watch: bbcp executable not found. Run make or provide --bbcp.")
+        sys.exit("bbcp-watch: bbcp executable not found. Run make or provide --bbcp.")
     lock = service.Lock()
     if not lock.take():
-        sys.exit("bbcptui-watch: it runs already")
+        sys.exit("bbcp-watch: it runs already")
     # pythonw.exe has no stderr at all.
     in_background = bool(os.environ.get("BBCPTUI_SERVICE")) or not (sys.stderr and sys.stderr.isatty())
     handler = (logging.handlers.RotatingFileHandler(service.log_path(), maxBytes=1 << 20, backupCount=3, encoding="utf-8",
@@ -94,12 +96,12 @@ def find(settings, name):
     for watch in settings.watches:
         if watch.name.casefold() == name.casefold():
             return watch
-    raise ValueError(f"There is no watched folder called “{name}”. Run “bbcptui-watch list”.")
+    raise ValueError(f"There is no watched folder called “{name}”. Run “bbcp-watch list”.")
 
 
 def notice():
     if not service.running():
-        print("The watcher does not run. Start it with: bbcptui-watch start")
+        print("The watcher does not run. Start it with: bbcp-watch start")
 
 
 def add(arguments):
@@ -168,7 +170,7 @@ def show(_=None):
             if now["problem"]:
                 print(f"  Problem: {now['problem']}")
     if not settings.watches:
-        print("No folders are watched. Add one with: bbcptui-watch add FOLDER user@host:/folder")
+        print("No folders are watched. Add one with: bbcp-watch add FOLDER user@host:/folder")
 
 
 def change_mail(arguments):
@@ -192,7 +194,7 @@ def change_mail(arguments):
         print("Mail is off.")
         return
     print(f"Mail goes from {now.sender} to {', '.join(now.to)} through {now.server}:{now.actual_port} ({now.security}).")
-    print("Try it with: bbcptui-watch test")
+    print("Try it with: bbcp-watch test")
 
 
 def change_services(arguments):
@@ -210,7 +212,7 @@ def change_services(arguments):
 def test(_):
     settings = config().notices
     if not settings.enabled and not settings.services:
-        raise ValueError("No notifications are set up. See: bbcptui-watch email --help, and bbcptui-watch services --help")
+        raise ValueError("No notifications are set up. See: bbcp-watch email --help, and bbcp-watch services --help")
     if settings.enabled:
         mail.send(settings, mail.example())
         print(f"Sent a test mail to {', '.join(settings.to)}.")
@@ -249,7 +251,7 @@ def retry(_):
 
 
 def main(arguments=None):
-    parser = argparse.ArgumentParser(prog="bbcptui-watch", description="Send new files of watched folders to servers with bbcp.")
+    parser = argparse.ArgumentParser(prog="bbcp-watch", description="Send new files of watched folders to servers with bbcp.")
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
 
     def command(name, work, text, *names):
@@ -297,12 +299,14 @@ def main(arguments=None):
     one.add_argument("--bbcp", help="path or command name for the bbcp executable")
     one.add_argument("--verbose", action="store_true", help="log the commands as well")
     arguments = parser.parse_args(arguments)
+    with suppress(OSError, subprocess.SubprocessError):
+        service.update_unit()
     if not arguments.command:
         parser.print_help()
         return
     try:
         arguments.work(arguments)
     except FieldError as error:
-        sys.exit(f"bbcptui-watch: {error.field.replace('_', ' ')}: {error}")
+        sys.exit(f"bbcp-watch: {error.field.replace('_', ' ')}: {error}")
     except ERRORS as error:
-        sys.exit(f"bbcptui-watch: {error}")
+        sys.exit(f"bbcp-watch: {error}")

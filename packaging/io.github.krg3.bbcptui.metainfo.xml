@@ -4,7 +4,7 @@
 <component type="desktop-application">
   <id>io.github.krg3.bbcptui</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>LicenseRef-bbcptui AND LGPL-3.0-or-later</project_license>
+  <project_license>GPL-3.0-only AND LGPL-3.0-or-later</project_license>
 
   <name>bbcp</name>
   <summary>Copy files to and from servers over several connections</summary>
@@ -37,9 +37,9 @@
   <launchable type="desktop-id">bbcptui.desktop</launchable>
   <provides>
     <binary>bbcptui</binary>
-    <binary>bbcptui-gui</binary>
-    <binary>bbcptui-watch</binary>
-    <binary>bbcpcli</binary>
+    <binary>bbcp-gui</binary>
+    <binary>bbcp-watch</binary>
+    <binary>bbcp-cli</binary>
   </provides>
 
   <categories>

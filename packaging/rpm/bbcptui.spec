@@ -3,7 +3,7 @@ Name:           bbcptui
 Version:        @VERSION@
 Release:        1%{?dist}
 Summary:        Copy files to and from servers fast, over several connections
-License:        LicenseRef-bbcptui AND LGPL-3.0-or-later
+License:        GPL-3.0-only AND LGPL-3.0-or-later
 URL:            https://github.com/krg3/bbcptui
 Source0:        %{name}-%{version}.tar.gz
 ExclusiveArch:  x86_64
@@ -25,7 +25,7 @@ Suggests:       apprise
 %global python_bin /usr/bin/python3.12
 BuildRequires:  python3.12
 Requires:       python3.12
-# There is no package of watchdog for this Python. bbcptui-watch says how to get it.
+# There is no package of watchdog for this Python. bbcp-watch says how to get it.
 %else
 %global python_bin /usr/bin/python3
 BuildRequires:  python3 >= 3.10
@@ -53,7 +53,7 @@ The package includes its own bbcp, and puts it on servers that lack it.
 
 %prep
 %autosetup
-sed -i '1c#!%{python_bin}' bbcptui bbcptui-gui bbcptui-watch bbcpcli
+sed -i '1c#!%{python_bin}' bbcp-tui bbcp-gui bbcp-watch bbcp-cli
 
 %build
 # The source has static builds of bbcp-rs, from `make remote-bbcp`.
@@ -65,23 +65,24 @@ rm -f "%{buildroot}%{_docdir}/%{name}/bbcp-LICENSE" \
 
 %check
 %{python_bin} -c 'import curses'
-"%{buildroot}%{_bindir}/bbcptui" --help
+"%{buildroot}%{_bindir}/bbcp-tui" --help
+"%{buildroot}%{_bindir}/bbcp-cli" --help >/dev/null
 test "$("%{buildroot}%{_prefix}/lib/%{name}/bbcp" -#)" = 17.12.00.00.0.3-%{version}
 
 %files
-%license bbcp-rs/COPYING bbcp-rs/COPYING.LESSER debian/copyright
-%{_bindir}/bbcptui
-%{_bindir}/bbcptui-gui
-%{_bindir}/bbcptui-watch
-%{_bindir}/bbcpcli
+%license LICENSE.md bbcp-rs/COPYING bbcp-rs/COPYING.LESSER debian/copyright
+%{_bindir}/bbcp-tui
+%{_bindir}/bbcp-gui
+%{_bindir}/bbcp-watch
+%{_bindir}/bbcp-cli
 %{_datadir}/applications/bbcptui.desktop
 %{_metainfodir}/io.github.krg3.bbcptui.metainfo.xml
 %{_datadir}/icons/hicolor/scalable/apps/bbcptui.svg
 %dir %{_prefix}/lib/%{name}
-%{_prefix}/lib/%{name}/bbcptui
-%{_prefix}/lib/%{name}/bbcptui-gui
-%{_prefix}/lib/%{name}/bbcptui-watch
-%{_prefix}/lib/%{name}/bbcpcli
+%{_prefix}/lib/%{name}/bbcp-tui
+%{_prefix}/lib/%{name}/bbcp-gui
+%{_prefix}/lib/%{name}/bbcp-watch
+%{_prefix}/lib/%{name}/bbcp-cli
 %{_prefix}/lib/%{name}/bbcp
 %{_prefix}/lib/%{name}/VERSION
 %{_prefix}/lib/%{name}/remote-bbcp/

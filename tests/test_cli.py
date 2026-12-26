@@ -1,4 +1,4 @@
-"""Tests for bbcpcli that need no server.
+"""Tests for bbcp-cli that need no server.
 
 Run with: python3 -m unittest discover tests
 """
@@ -155,7 +155,7 @@ class Logins(unittest.TestCase):
         if sys.platform == "win32":
             self.skipTest("Windows has no shared logins")
         with tempfile.TemporaryDirectory() as temporary:
-            folder = Path(temporary) / f"bbcpcli-{os.getuid()}"
+            folder = Path(temporary) / f"bbcp-cli-{os.getuid()}"
             with mock.patch.object(cli, "Path", lambda first: Path(temporary) if first == "/tmp" else Path(first)):
                 self.assertEqual(cli.shared_folder(), folder)
                 self.assertEqual(folder.stat().st_mode & 0o777, 0o700)

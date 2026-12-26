@@ -2,6 +2,7 @@ import argparse
 import os
 import shutil
 import signal
+import subprocess
 import sys
 from pathlib import Path
 
@@ -65,6 +66,13 @@ def main():
     config = Config(settings / "bbcptui.conf")
     debug.set_enabled(config.preferences.debug_log)
     debug.LOG.debug("bbcptui %s, bbcp is %s", release.version(), binary)
+    if not system.WINDOWS:
+        from .watch import service
+
+        try:
+            service.update_unit()
+        except (OSError, subprocess.SubprocessError) as error:
+            debug.LOG.debug("Could not update the watcher's unit: %s", error)
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
     history = History(state / "bbcptui" / "history.jsonl")
     queue = TransferQueue(os.path.abspath(binary), allow_remote_install=not args.no_remote_install)

@@ -53,7 +53,28 @@ def program():
     python = sys.executable
     if not has_watchdog() and private.exists():
         python = str(private)
-    return [python, str(ROOT / "bbcptui-watch"), "run"]
+    return [python, str(ROOT / "bbcp-watch"), "run"]
+
+
+def update_unit():
+    """Point a unit that an earlier version wrote at bbcp-watch, which used to
+    be called bbcptui-watch, and restart the watcher with it. Returns whether
+    there was one to change."""
+    if system.WINDOWS or sys.platform == "darwin":
+        return False
+    old, new = quote(str(ROOT / "bbcptui-watch")), quote(str(ROOT / "bbcp-watch"))
+    try:
+        text = UNIT.read_text()
+    except OSError:
+        return False
+    if old not in text or not (ROOT / "bbcp-watch").exists():
+        return False
+    UNIT.write_text(text.replace(old, new))
+    debug.LOG.debug("Pointed %s at %s", UNIT, new)
+    if manager() == "systemd":
+        call("systemctl", "--user", "daemon-reload")
+        call("systemctl", "--user", "restart", UNIT.name)
+    return True
 
 
 def has_watchdog():

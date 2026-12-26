@@ -3,8 +3,8 @@
 import os
 import sys
 
-if sys.argv[1:2] == ["--cli"] or os.path.basename(sys.argv[0]) == "bbcpcli":
-    # Copies like scp, also through a link called bbcpcli.
+if sys.argv[1:2] == ["--cli"] or os.path.basename(sys.argv[0]) == "bbcp-cli":
+    # Copies like scp, also through a link called bbcp-cli.
     from bbcptui_app.cli import main
 
     main(sys.argv[2:] if sys.argv[1:2] == ["--cli"] else sys.argv[1:])

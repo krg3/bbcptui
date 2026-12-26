@@ -17,7 +17,7 @@ install: bbcp
 	install -d "$(DESTDIR)$(APPDIR)/bbcptui_app/gui" "$(DESTDIR)$(APPDIR)/bbcptui_app/watch" \
 		"$(DESTDIR)$(PREFIX)/share/applications" "$(DESTDIR)$(PREFIX)/share/metainfo" \
 		"$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps" "$(DESTDIR)$(PREFIX)/bin" "$(DESTDIR)$(DOCDIR)"
-	install -m755 bbcptui bbcptui-gui bbcptui-watch bbcpcli "$(DESTDIR)$(APPDIR)/"
+	install -m755 bbcp-tui bbcp-gui bbcp-watch bbcp-cli "$(DESTDIR)$(APPDIR)/"
 	$(if $(RUST_BBCP),ln -sfn "$(RUST_BBCP)" "$(DESTDIR)$(APPDIR)/bbcp",\
 		install -m755 "vendor/bbcp/bin/$$(cd vendor/bbcp/src && ../MakeSname)/bbcp" "$(DESTDIR)$(APPDIR)/bbcp")
 	# The builds for servers, from `make remote-bbcp`. Without them, the app
@@ -42,17 +42,16 @@ install: bbcp
 	install -m644 bbcp-rs/COPYING.LESSER "$(DESTDIR)$(DOCDIR)/bbcp-COPYING.LESSER"
 	install -m644 bbcp-rs/COPYING "$(DESTDIR)$(DOCDIR)/bbcp-LICENSE"
 	$(if $(RUST_BBCP),,install -m644 vendor/bbcp/src/NetLogger.h "$(DESTDIR)$(DOCDIR)/NetLogger.h")
-	ln -sfn ../lib/bbcptui/bbcptui "$(DESTDIR)$(PREFIX)/bin/bbcptui"
-	ln -sfn ../lib/bbcptui/bbcptui-gui "$(DESTDIR)$(PREFIX)/bin/bbcptui-gui"
-	ln -sfn ../lib/bbcptui/bbcptui-watch "$(DESTDIR)$(PREFIX)/bin/bbcptui-watch"
-	ln -sfn ../lib/bbcptui/bbcpcli "$(DESTDIR)$(PREFIX)/bin/bbcpcli"
+	for program in bbcp-tui bbcp-gui bbcp-watch bbcp-cli; do \
+		ln -sfn "../lib/bbcptui/$$program" "$(DESTDIR)$(PREFIX)/bin/$$program"; \
+	done
 
 # Qt for the window, in a folder of its own, for systems without a package.
 .PHONY: gui-env watch-env
 gui-env: watch-env
 	.venv/bin/pip install --upgrade PySide6-Essentials
 
-# What bbcptui-watch needs, in the same folder.
+# What bbcp-watch needs, in the same folder.
 watch-env:
 	python3 -m venv .venv
 	.venv/bin/pip install --upgrade watchdog apprise
@@ -77,7 +76,7 @@ clean:
 
 # What the packages are made of. They contain the static builds, so that they
 # need no libraries, and the source of these.
-PACKAGED = Makefile README.md bbcptui bbcptui-gui bbcptui-watch bbcpcli bbcptui_app packaging/bbcptui.desktop packaging/io.github.krg3.bbcptui.metainfo.xml \
+PACKAGED = Makefile README.md LICENSE.md bbcp-tui bbcp-gui bbcp-watch bbcp-cli bbcptui_app packaging/bbcptui.desktop packaging/io.github.krg3.bbcptui.metainfo.xml \
 	remote-bbcp bbcp-rs debian/copyright
 
 # The version of this checkout, from the names of its commits: see

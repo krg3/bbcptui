@@ -71,11 +71,11 @@ A file is sent when it has not changed for some seconds. With Move, it is delete
 
 Nobody can answer questions in the background. Connect to a server here once, so that ssh knows it, and use a key without a passphrase or one that an agent has unlocked. Press N for reports by email or through other services.
 
-The command bbcptui-watch does all of this too.
+The command bbcp-watch does all of this too.
 
 COMMAND LINE
 
-bbcpcli copies like scp, without this interface: bbcpcli file user@host:/folder/. It uses the sites and settings of this app. See bbcpcli --help.
+bbcp-cli copies like scp, without this interface: bbcp-cli file user@host:/folder/. It uses the sites and settings of this app. See bbcp-cli --help.
 
 OPTIONS
 

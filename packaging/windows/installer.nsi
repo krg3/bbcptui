@@ -34,7 +34,7 @@ VIAddVersionKey "LegalCopyright" "bbcp is under the LGPL. See the licenses folde
 !define MUI_ICON "${STAGE}\bbcptui.ico"
 !define MUI_UNICON "${STAGE}\bbcptui.ico"
 !define MUI_ABORTWARNING
-!define MUI_FINISHPAGE_RUN "$INSTDIR\bbcptui.exe"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\bbcp-gui.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Start ${NAME}"
 ; The second check box of the last page makes the desktop shortcut.
 !define MUI_FINISHPAGE_SHOWREADME
@@ -50,6 +50,7 @@ VIAddVersionKey "LegalCopyright" "bbcp is under the LGPL. See the licenses folde
 !insertmacro MUI_LANGUAGE "English"
 
 Var watcher
+Var installed
 
 ; Stops the watcher, which runs from the files that are about to change, and
 ; waits until the window is closed. The task of the watcher stays.
@@ -70,26 +71,38 @@ Var watcher
 !macroend
 
 Function DesktopShortcut
-    CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\bbcptui.exe" "" "$INSTDIR\bbcptui.ico"
+    CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\bbcp-gui.exe" "" "$INSTDIR\bbcptui.ico"
 FunctionEnd
 
 Section "Install"
     SetShellVarContext current
     nsExec::Exec 'schtasks /Query /TN "${TASK}"'
     Pop $watcher
-    ${If} ${FileExists} "$INSTDIR\bbcptui.exe"
-        !insertmacro StopWatcher install
+    ; Earlier versions had bbcptui.exe instead of bbcp-gui.exe.
+    StrCpy $installed 0
+    ${If} ${FileExists} "$INSTDIR\bbcp-gui.exe"
+    ${OrIf} ${FileExists} "$INSTDIR\bbcptui.exe"
+        StrCpy $installed 1
     ${EndIf}
-    ; Files of an older version would stay importable.
-    ${If} ${FileExists} "$INSTDIR\bbcptui.exe"
+    ${If} $installed == 1
+        !insertmacro StopWatcher install
+        ; Files of an older version would stay importable.
         RMDir /r "$INSTDIR\app"
         RMDir /r "$INSTDIR\python"
+        ; Their programs had other names.
+        Delete "$INSTDIR\bbcptui.exe"
+        Delete "$INSTDIR\bbcptui-watch.exe"
+        Delete "$INSTDIR\bbcpcli.exe"
     ${EndIf}
     SetOutPath "$INSTDIR"
     File /r "${STAGE}\*.*"
     WriteUninstaller "$INSTDIR\uninstall.exe"
 
-    CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\bbcptui.exe" "" "$INSTDIR\bbcptui.ico"
+    CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\bbcp-gui.exe" "" "$INSTDIR\bbcptui.ico"
+    ; One that an earlier version made pointed at bbcptui.exe.
+    ${If} ${FileExists} "$DESKTOP\${NAME}.lnk"
+        Call DesktopShortcut
+    ${EndIf}
 
     WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "${NAME}"
     WriteRegStr HKCU "${UNINSTALL}" "DisplayVersion" "${VERSION}"
@@ -117,10 +130,10 @@ Section "Uninstall"
     Delete "$SMPROGRAMS\${NAME}.lnk"
     Delete "$DESKTOP\${NAME}.lnk"
     ; Only what the installer put there, in case the folder holds more.
-    Delete "$INSTDIR\bbcptui.exe"
+    Delete "$INSTDIR\bbcp-gui.exe"
+    Delete "$INSTDIR\bbcp-cli.exe"
+    Delete "$INSTDIR\bbcp-watch.exe"
     Delete "$INSTDIR\bbcptui-ssh.exe"
-    Delete "$INSTDIR\bbcptui-watch.exe"
-    Delete "$INSTDIR\bbcpcli.exe"
     Delete "$INSTDIR\bbcptui.ico"
     Delete "$INSTDIR\README.md"
     RMDir /r "$INSTDIR\app"

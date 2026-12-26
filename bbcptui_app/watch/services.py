@@ -63,4 +63,4 @@ def send(settings, events):
         problem = f"{', '.join(failed)} did not accept the report"
         if len(failed) == len(services):
             raise OSError(problem)
-        logging.getLogger("bbcptui-watch").warning("Other services: %s", problem)
+        logging.getLogger("bbcp-watch").warning("Other services: %s", problem)

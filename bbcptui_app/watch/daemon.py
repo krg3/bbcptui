@@ -36,7 +36,7 @@ from . import mail, services
 from .settings import Notices, WatchConfig
 from .store import ARRIVED, KNOWN, SENT, Store
 
-LOG = logging.getLogger("bbcptui-watch")
+LOG = logging.getLogger("bbcp-watch")
 # Where files stay on the server until they are complete.
 STAGE = ".bbcp-incoming"
 # Files of this size are sent by themselves, and continue after a break.

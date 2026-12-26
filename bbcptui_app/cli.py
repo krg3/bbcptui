@@ -1,10 +1,10 @@
-"""bbcpcli: copy with bbcp from the command line, the way scp does.
+"""bbcp-cli: copy with bbcp from the command line, the way scp does.
 
-    bbcpcli [options] source ... target
+    bbcp-cli [options] source ... target
 
 Sources and the target are local paths or [user@]host:path, where host can
 also be the name of a site saved in bbcptui. What the options leave open comes
-from the app's settings. bbcpcli logs in once, lets bbcp use that login, and
+from the app's settings. bbcp-cli logs in once, lets bbcp use that login, and
 puts bbcp on servers that do not have it.
 """
 
@@ -30,7 +30,7 @@ from .preferences import Config, Preferences, parse_speed
 from .remote import CONNECTIONS, HostKeyProblem, RemoteBBCP, bbcp_ssh, command_error, run_script
 from .transfers import CHECKSUM, COMPRESSION_LEVEL, DRIVE, HOST, RESTART_FOLDER, UNITS, WINDOW, local_restart_folder
 
-PROGRAM = "bbcpcli"
+PROGRAM = "bbcp-cli"
 MOST_STREAMS = 64
 # What was found about the bbcp of a server holds as long as the login stays
 # open. See SharedConnections.log_in.
@@ -352,7 +352,7 @@ def parser(preferences):
     parser.add_argument("-v", "--verbose", action="store_true", help="show everything bbcp says")
     parser.add_argument("--no-remote-install", action="store_true", help="do not put bbcp on servers that lack it")
     parser.add_argument("--bbcp", help="path or command name of the bbcp to use here")
-    parser.add_argument("--debug", action="store_true", help="log logins and commands to bbcpcli.log in the state folder")
+    parser.add_argument("--debug", action="store_true", help="log logins and commands to bbcp-cli.log in the state folder")
     parser.add_argument("--version", action="store_true", help="show the version and stop")
     return parser
 

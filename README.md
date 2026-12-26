@@ -8,7 +8,7 @@ On Linux, install Python 3.10 or later with curses, a C/C++ toolchain, GNU Make,
 
 ```sh
 make
-./bbcptui
+./bbcp-tui
 ```
 ##Keys and Usage
 
@@ -45,10 +45,10 @@ The mouse works if the terminal supports it. Double-click a folder to open it or
 ## Graphical version
 
 ```sh
-./bbcptui --gui
+./bbcp-gui
 ```
 
-`bbcptui-gui` does the same, and installed packages add it to the application menu. The window follows FileZilla, with a quickconnect bar, message log, directory trees, file lists, and a transfer queue. Sites, bookmarks, history, and transfer options are shared with the terminal version.
+Installed packages add it to the application menu. The window follows FileZilla, with a quickconnect bar, message log, directory trees, file lists, and a transfer queue. Sites, bookmarks, history, and transfer options are shared with the terminal version.
 
 It uses the toolkit of the desktop: Qt on KDE, LXQt, and macOS, and GTK on GNOME, Xfce, Cinnamon, MATE, and similar ones. If that one is not installed, it uses the other. Choose one yourself with `--toolkit qt` or `--toolkit gtk`.
 
@@ -118,51 +118,51 @@ Settings, sites, and bookmarks are in `~/.config/bbcptui/bbcptui.conf`. Change s
 
 ## From the command line
 
-`bbcpcli` copies like scp, without a window or the terminal interface:
+`bbcp-cli` copies like scp, without a window or the terminal interface:
 
 ```sh
-bbcpcli big.iso user@host:/srv/isos/
-bbcpcli -r photos prod:backup/          # prod: a site saved in the app
-bbcpcli 'user@host:logs/*.gz' .
-bbcpcli user@host:/data/a.bin other@box:/data/  # from server to server
+bbcp-cli big.iso user@host:/srv/isos/
+bbcp-cli -r photos prod:backup/          # prod: a site saved in the app
+bbcp-cli 'user@host:logs/*.gz' .
+bbcp-cli user@host:/data/a.bin other@box:/data/  # from server to server
 ```
 
 It shows one line with the percentage, the speed, and the time left, and prints only problems when it is not in a terminal. Paths on a server start in the home folder, and `~` and wildcards work there. Files that are there are replaced, unless you pass `-n`. A copy that stopped continues where it was when you run it again.
 
 Sites saved in the app work by name, with their port and key. What you leave out comes from the app's settings: the number of streams, compression, and checks. `-s`, `-C`, `-E`, `-l` (a speed such as `50M`, not Kbit/s as with scp), `-P` (the ssh port), and `-i` (a key) change them for one copy. Like the app, it puts bbcp on servers that do not have it.
 
-Logins stay open for ten minutes, in `/tmp/bbcpcli-<uid>`, so the next copy to the same server does not log in again. `bbcpcli --help` lists all options. In the Mac app, run `/Applications/bbcp.app/Contents/MacOS/bbcp --cli`, or link to that program under the name `bbcpcli`:
+Logins stay open for ten minutes, in `/tmp/bbcp-cli-<uid>`, so the next copy to the same server does not log in again. `bbcp-cli --help` lists all options. In the Mac app, run `/Applications/bbcp.app/Contents/MacOS/bbcp --cli`, or link to that program under the name `bbcp-cli`:
 
 ```sh
-sudo ln -s /Applications/bbcp.app/Contents/MacOS/bbcp /usr/local/bin/bbcpcli
+sudo ln -s /Applications/bbcp.app/Contents/MacOS/bbcp /usr/local/bin/bbcp-cli
 ```
 
 ## Watched folders
 
-bbcptui can watch folders on your computer and copy or move every new file in them to a server. A separate program, `bbcptui-watch`, does this in the background. It also works while the app is closed, and starts when you log in. Manage it with **Transfer > Watched Folders** in the window, with **W** in the terminal version, or with the command:
+bbcptui can watch folders on your computer and copy or move every new file in them to a server. A separate program, `bbcp-watch`, does this in the background. It also works while the app is closed, and starts when you log in. Manage it with **Transfer > Watched Folders** in the window, with **W** in the terminal version, or with the command:
 
 ```sh
-bbcptui-watch add ~/Outbox user@host:/srv/incoming --move
-bbcptui-watch start
-bbcptui-watch status
+bbcp-watch add ~/Outbox user@host:/srv/incoming --move
+bbcp-watch start
+bbcp-watch status
 ```
 
-`bbcptui-watch --help` lists the other commands. In the Mac app, the same commands follow `/Applications/bbcp.app/Contents/MacOS/bbcp --watcher`. On Windows, use the window; Task Scheduler starts the watcher at login, as the task `bbcptui\Watcher`.
+`bbcp-watch --help` lists the other commands. In the Mac app, the same commands follow `/Applications/bbcp.app/Contents/MacOS/bbcp --watcher`. On Windows, use the window; Task Scheduler starts the watcher at login, as the task `bbcptui\Watcher`.
 
 - **When a file is sent.** The operating system reports changes, so the program sleeps until something happens. A file is sent when it has not changed for 10 seconds and no program of yours has it open for writing. Network drives are read every 10 seconds instead, because changes by other computers are not reported. Set a longer wait for files that other computers write slowly.
 - **What is ignored.** Hidden files, links, and names of unfinished downloads such as `*.part`. Files that were in the folder before you added it stay as they are, unless you choose otherwise.
 - **Copy or move.** Move deletes a file only after the SHA-256 sums on both sides match and if it did not change meanwhile. Subfolders are kept, and those that a move empties are deleted.
 - **On the server.** Files get their names when they are complete, so other programs never see half of one. Until then they are in `.bbcp-incoming` in the remote folder. Large files continue where they stopped after a break.
 - **Files that exist.** If the server has a file with the same name and other contents, both stay as they are and you get a report. `--overwrite` replaces it.
-- **Problems.** The program tries again after 30 seconds, and then less often, up to every 30 minutes. `bbcptui-watch retry` does it at once, and `bbcptui-watch log` shows what happened.
+- **Problems.** The program tries again after 30 seconds, and then less often, up to every 30 minutes. `bbcp-watch retry` does it at once, and `bbcp-watch log` shows what happened.
 
 Nobody can answer questions in the background. Connect to a server in the app once, so that SSH knows it, and use a key without a passphrase or one that an agent has unlocked. On Linux, run `loginctl enable-linger` if it should also work while you are logged out.
 
 ### Reports
 
 ```sh
-bbcptui-watch email --from bbcp@example.com --to you@example.com --server smtp.example.com --user you
-bbcptui-watch test
+bbcp-watch email --from bbcp@example.com --to you@example.com --server smtp.example.com --user you
+bbcp-watch test
 ```
 
 Mail lists each file with its size, duration, average speed, and start and end times. Files that were sent together share these. Several transfers in a row make one mail. STARTTLS on port 587 is the default, and `--security TLS` uses port 465. The certificate has to be valid, and the program never falls back to an unprotected connection. `--when Problems` leaves out successful transfers.
@@ -172,7 +172,7 @@ The password is in `~/.config/bbcptui/watch.conf`, which only you can read. To k
 Short reports can also go through ntfy, Telegram, Slack, Discord, and [many others](https://github.com/caronc/apprise/wiki) with Apprise:
 
 ```sh
-bbcptui-watch services ntfy://my-topic
+bbcp-watch services ntfy://my-topic
 ```
 
 These services see the names of your files.
@@ -220,7 +220,7 @@ The version comes from the names of the commits: a commit named `2.6` is version
 
 ## Linux packages
 
-All packages install `bbcptui` on PATH and include a private copy of bbcp. This is the Rust version, [bbcp-rs](bbcp-rs/README.md), as a static build that needs no libraries. Commit your changes, then run `make remote-bbcp` before you build any of them. It also makes the builds for servers.
+All packages install `bbcp-tui`, `bbcp-gui`, `bbcp-cli`, and `bbcp-watch` on PATH and include a private copy of bbcp. This is the Rust version, [bbcp-rs](bbcp-rs/README.md), as a static build that needs no libraries. Commit your changes, then run `make remote-bbcp` before you build any of them. It also makes the builds for servers.
 
 - **Debian 13 or later (amd64)**. Install the built package with `sudo apt install ./bbcptui_<version>_amd64.deb`. To rebuild on Debian, install `build-essential debhelper` and run `dpkg-buildpackage -b -us -uc` from this checkout. The build writes the package one directory above the checkout.
 - **Arch Linux (x86_64)**. With `base-devel` available, run `makepkg -s` from this checkout. Install the result with `sudo pacman -U ./bbcptui-<version>-x86_64.pkg.tar.zst`.
@@ -236,7 +236,11 @@ make rpm-source
 rpmbuild -ba --define "_sourcedir $PWD/dist" dist/bbcptui.spec
 ```
 
-The binary packages are platform-specific. The bbcptui checkout does not declare a license for the TUI itself.
+The binary packages are platform-specific.
+
+## License
+
+bbcptui is licensed under the GNU General Public License, version 3 (`GPL-3.0-only`). See [LICENSE.md](LICENSE.md). The bbcp engine, [bbcp-rs](bbcp-rs/README.md), keeps the license of bbcp, the GNU Lesser General Public License, version 3 or later.
 
 ## Windows
 
